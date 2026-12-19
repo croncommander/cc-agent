@@ -1,5 +1,7 @@
 package protocol
 
+import "encoding/json"
+
 type RegisterRequest struct {
 	Hostname      string `json:"hostname"`
 	Os            string `json:"os"`
@@ -18,12 +20,43 @@ type RegisterResponse struct {
 type PollRequest struct {
 	ManifestVersion string `json:"manifestVersion,omitempty"`
 	Version         string `json:"version,omitempty"`
+	DriftVersion    int    `json:"driftVersion,omitempty"`
 }
 
 type PollResponse struct {
 	ManifestVersion string          `json:"manifestVersion"`
 	Changed         bool            `json:"changed"`
 	Jobs            []JobDefinition `json:"jobs"`
+	// Decode separately so an invalid optional challenge cannot block job delivery.
+	Drift json.RawMessage `json:"drift,omitempty"`
+}
+
+type DriftChallenge struct {
+	Version       int    `json:"version"`
+	ObservationID string `json:"observationId"`
+	ExpiresAt     string `json:"expiresAt"`
+}
+
+type DriftEntry struct {
+	JobID    string   `json:"jobId"`
+	Expected string   `json:"expected"`
+	Observed []string `json:"observed"`
+}
+
+type DriftReport struct {
+	Version         int           `json:"version"`
+	ManifestVersion string        `json:"manifestVersion"`
+	ObservedAt      string        `json:"observedAt"`
+	Mode            string        `json:"mode"`
+	Result          string        `json:"result"`
+	Reason          string        `json:"reason,omitempty"`
+	UnexpectedCount *int          `json:"unexpectedCount,omitempty"`
+	Entries         *[]DriftEntry `json:"entries,omitempty"`
+}
+
+type DriftReceipt struct {
+	ObservationID string `json:"observationId"`
+	Duplicate     bool   `json:"duplicate"`
 }
 
 // ExecutionReportPayload contains the execution details

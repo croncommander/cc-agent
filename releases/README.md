@@ -43,11 +43,9 @@ sudo cp cc-agent-2-3-0-linux-amd64 /usr/local/bin/cc-agent
 cc-agent --version
 ```
 
-Or use the automated installer:
-
-```bash
-curl -sSL https://croncommander.com/install.sh | bash
-```
+For the Linux service, follow the [reviewed installer steps](../README.md#linux-service-installation).
+The [agent downloads](https://croncommander.com/#agent-downloads) include both files for each supported target.
+macOS and FreeBSD require [manual setup](https://croncommander.com/docs.html#manual-installation).
 
 ## Versioning
 
@@ -63,8 +61,8 @@ To create a new release:
 2. Run `make publish`
 3. Create the matching Git tag and GitHub Release
 4. Upload every platform binary and its adjacent `.sha256` file as release assets
-5. Verify that `https://croncommander.com/install.sh` can download and validate
-   each supported platform artifact before announcing the release
+5. Check each published asset and its digest, update the version and download links in `cc-site`,
+   and test the automated installer on Linux before announcing the release
 
 Files committed to this directory are staging artifacts; they do not make the
 GitHub Release download URLs available by themselves.
