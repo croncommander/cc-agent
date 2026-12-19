@@ -22,61 +22,68 @@ CronCommander Agent is a lightweight Go binary that connects your servers to the
 
 ## Installation
 
-> **Current release:** v2.3.0. Published binaries and adjacent SHA-256
-> checksums are available from the GitHub Releases page.
+The [v2.3.0 release](https://github.com/croncommander/cc-agent/releases/tag/v2.3.0)
+includes a binary and a matching `.sha256` file for each supported platform.
 
-### Quick Install (Linux)
+### Linux service installation
+
+Use a host you administer with Bash, cron, systemd, OpenRC or SysV init,
+and root or sudo access. The installer supports x86-64, ARM64 and 32-bit
+x86. It needs curl or wget and either sha256sum or shasum. Allow outbound
+HTTPS to GitHub release assets and `gateway.croncommander.com`.
+
+1. Choose the correct workspace in Console. Open **Connect a server** or
+   **Settings → Workspace API Key**, depending on your console version.
+   If your initial **Default** workspace has no saved enrollment key, rotate
+   it and copy the new key. Rotation invalidates the previous enrollment
+   key immediately. Store the new key in a secret manager.
+2. In a directory only you can access, download and inspect the script.
+
+   ```bash
+   curl -fsSLo croncommander-install.sh https://croncommander.com/install.sh
+   less croncommander-install.sh
+   ```
+
+3. Run the reviewed script in Bash. Paste the enrollment key at the hidden
+   terminal prompt. For automation, inject `CC_API_KEY` into the Bash
+   process using your secret manager. Keep secrets out of command history.
+
+   ```bash
+   bash croncommander-install.sh
+   ```
+
+4. Look for your hostname and a recent heartbeat in **Agents**. On a
+   systemd host, check the service with `sudo systemctl status cc-agent`.
+   Inspect the first scheduled run in **Activity**.
+
+The installer fetches the agent and its adjacent SHA-256 checksum and
+verifies the download before replacing an installed binary. The default
+service runs as `cc-agent-user`. Reserve that account for CronCommander
+because a schedule update can replace its entire crontab. Only append
+`--configure-as-root` if you intend every managed job to run as root
+through `/etc/cron.d/croncommander`.
+
+### Manual download and verification
+
+For Linux x86-64, the following commands download both files and check
+the binary in the same directory. Stop if any command fails.
 
 ```bash
-curl -sSL https://croncommander.com/install.sh | bash
+release=https://github.com/croncommander/cc-agent/releases/download/v2.3.0
+binary=cc-agent-2-3-0-linux-amd64
+curl -fsSLO "$release/$binary" &&
+  curl -fsSLO "$release/$binary.sha256" &&
+  sha256sum -c "$binary.sha256"
 ```
 
-Set your API key and gateway URL via environment variables:
+If you build from source with `make build`, the binaries and checksums
+are in `bin/`. A checksum verifies file integrity. It does not configure
+an execution account, state directory, cron access or boot service.
 
-```bash
-CC_API_KEY="your-api-key" \
-  curl -sSL https://croncommander.com/install.sh | bash
-```
-
-The automatic service installer supports Linux and detects systemd, OpenRC, or
-SysV init. FreeBSD and macOS release binaries require manual service
-configuration.
-Remote installs also download the adjacent `.sha256` asset and refuse to
-install a binary that does not match it.
-
-### Manual Installation
-
-1. **Download the binary** from the published GitHub Release or build from source:
-   ```bash
-   make build
-   ```
-
-2. **Verify the binary**:
-   ```bash
-   sha256sum -c cc-agent-2-3-0-linux-amd64.sha256
-   ```
-
-3. **Install the binary**:
-   ```bash
-   sudo cp cc-agent-2-3-0-linux-amd64 /usr/local/bin/cc-agent
-   sudo chmod 755 /usr/local/bin/cc-agent
-   ```
-
-4. **Create config**:
-   ```bash
-   sudo mkdir -p /etc/croncommander
-   sudo tee /etc/croncommander/config.yaml > /dev/null <<EOF
-   api_key: your-api-key
-   server_url: https://gateway.croncommander.com
-   state_file: /var/lib/croncommander/agent-state.json
-   spool_dir: /var/lib/croncommander/spool
-   EOF
-   ```
-
-5. **Run**:
-   ```bash
-   cc-agent daemon --config /etc/croncommander/config.yaml
-   ```
+FreeBSD and macOS require manual service configuration. Follow the
+[platform-specific setup instructions](https://croncommander.com/docs.html#manual-installation)
+for the correct binary, ownership and permissions. Protect the enrollment
+key, agent state and report queue from other users.
 
 ## Usage
 
@@ -164,9 +171,33 @@ execution_mode: user
 
 # Full host cron scan interval (minimum 5m)
 discovery_interval: 24h
+
+# Read-only managed-entry observations, Linux system mode only
+drift_enabled: false
 ```
 
 Default config location: `/etc/croncommander/config.yaml`
+
+### Managed cron observations
+
+On Linux, set `drift_enabled: true` in an existing system-mode configuration
+to advertise observation v1 on ordinary polls. The gateway must also enable
+the feature and issue an unexpired request. User mode and other operating
+systems never advertise it. Discovery remains separate.
+
+The agent records expected fingerprints during the next normal deployment
+of a changed manifest. Until then an upgraded agent reports `UNKNOWN`.
+It never forces a rewrite to initialize a baseline. Each requested check
+reads only `/etc/cron.d/croncommander` and sends keyed fingerprints for known
+managed entries and a count of unexpected wrappers. The local key stays in
+the private agent state. Unreadable, ambiguous or oversized data produces
+`UNKNOWN`. Limits are 1 MiB per file, 8 KiB per line, 1,000 definitions and
+1,000 observed wrappers. One pending report survives restarts and retries
+with the same observation ID during its short validity window.
+
+Observation does not check environment directives, the cron daemon or other
+files and never repairs edits. Ordinary changed manifests still replace
+the dedicated system file. Use that file exclusively for managed jobs.
 
 ## Building
 

@@ -87,6 +87,7 @@ type Config struct {
 	ServerURL         string `yaml:"server_url"`
 	ExecutionMode     string `yaml:"execution_mode"`
 	DiscoveryInterval string `yaml:"discovery_interval"`
+	DriftEnabled      bool   `yaml:"drift_enabled"`
 	StateFile         string `yaml:"state_file"`
 	SpoolDir          string `yaml:"spool_dir"`
 	SpoolMaxBytes     int64  `yaml:"spool_max_bytes"`
@@ -101,6 +102,8 @@ type agentState struct {
 	ManifestVersion  string            `json:"manifestVersion,omitempty"`
 	LastDiscoveryAt  string            `json:"lastDiscoveryAt,omitempty"`
 	PendingDiscovery *pendingDiscovery `json:"pendingDiscovery,omitempty"`
+	DriftBaseline    *driftBaseline    `json:"driftBaseline,omitempty"`
+	PendingDrift     *pendingDrift     `json:"pendingDrift,omitempty"`
 }
 
 type daemon struct {
@@ -118,6 +121,7 @@ type daemon struct {
 	pollInterval   time.Duration
 	pollJitter     time.Duration
 	discoveryEvery time.Duration
+	driftEnabled   bool
 	stop           chan struct{}
 	wake           chan struct{}
 	stopOnce       sync.Once
@@ -193,6 +197,7 @@ func runDaemon(cmd *cobra.Command, args []string) {
 		pollInterval:   defaultPoll,
 		pollJitter:     defaultPollJitter,
 		discoveryEvery: discoveryEvery,
+		driftEnabled:   config != nil && config.DriftEnabled,
 		stop:           make(chan struct{}),
 		wake:           make(chan struct{}, 1),
 	}
@@ -368,6 +373,8 @@ func (d *daemon) register() error {
 
 	d.state.AgentID = response.AgentID
 	d.state.AgentToken = response.AgentToken
+	d.state.DriftBaseline = nil
+	d.state.PendingDrift = nil
 	if response.PollIntervalSeconds > 0 {
 		d.pollInterval = time.Duration(response.PollIntervalSeconds) * time.Second
 	}
@@ -384,9 +391,16 @@ func (d *daemon) register() error {
 }
 
 func (d *daemon) poll() error {
+	return d.pollWithSystemFile(cronFilePath)
+}
+
+func (d *daemon) pollWithSystemFile(systemFile string) error {
 	request := protocol.PollRequest{
 		ManifestVersion: d.state.ManifestVersion,
 		Version:         version,
+	}
+	if d.driftCapable() {
+		request.DriftVersion = driftVersion
 	}
 	var response protocol.PollResponse
 	path := fmt.Sprintf("/api/v2/agents/%s/poll", url.PathEscape(d.state.AgentID))
@@ -397,37 +411,48 @@ func (d *daemon) poll() error {
 	if response.ManifestVersion == "" {
 		return errors.New("poll response omitted manifest version")
 	}
-	if !response.Changed {
-		return nil
+	if response.Changed {
+		if p := d.state.PendingDrift; p != nil && p.Payload.ManifestVersion != response.ManifestVersion {
+			d.state.PendingDrift = nil
+		}
+		if err := d.syncCron(systemFile, response); err != nil {
+			if authErr := d.handleDrift(systemFile, response, true); authErr != nil {
+				return authErr
+			}
+			return fmt.Errorf("apply job manifest: %w", err)
+		}
+		d.state.ManifestVersion = response.ManifestVersion
+		if err := d.saveState(); err != nil {
+			return fmt.Errorf("persist manifest version: %w", err)
+		}
+		log.Printf("Applied job manifest %s with %d jobs", response.ManifestVersion, len(response.Jobs))
 	}
-	if err := d.syncCron(response.Jobs); err != nil {
-		return fmt.Errorf("apply job manifest: %w", err)
-	}
-	d.state.ManifestVersion = response.ManifestVersion
-	if err := d.saveState(); err != nil {
-		return fmt.Errorf("persist manifest version: %w", err)
-	}
-	log.Printf("Applied job manifest %s with %d jobs", response.ManifestVersion, len(response.Jobs))
-	return nil
+	return d.handleDrift(systemFile, response, false)
 }
 
-func (d *daemon) syncCron(jobs []protocol.JobDefinition) error {
+func (d *daemon) syncCron(systemFile string, manifest protocol.PollResponse) error {
 	if d.executionMode == "system" {
-		return d.syncSystemCron(jobs)
+		return d.syncSystemCron(systemFile, manifest)
 	}
-	return d.syncUserCron(jobs)
+	d.state.DriftBaseline = nil
+	return d.syncUserCron(manifest.Jobs)
 }
 
-func (d *daemon) syncSystemCron(jobs []protocol.JobDefinition) error {
-	content := generateCronContentWithPolicy(jobs, true, d.spoolDir, d.spoolPolicy)
-	tmpFile := cronFilePath + ".tmp"
+func (d *daemon) syncSystemCron(systemFile string, manifest protocol.PollResponse) error {
+	content := generateCronContentWithPolicy(manifest.Jobs, true, d.spoolDir, d.spoolPolicy)
+	var baseline *driftBaseline
+	if d.driftCapable() {
+		baseline = newDriftBaseline(d.state.AgentID, manifest, content)
+	}
+	tmpFile := systemFile + ".tmp"
 	if err := os.WriteFile(tmpFile, content, 0644); err != nil {
 		return fmt.Errorf("write cron file: %w", err)
 	}
-	if err := os.Rename(tmpFile, cronFilePath); err != nil {
+	if err := os.Rename(tmpFile, systemFile); err != nil {
 		_ = os.Remove(tmpFile)
 		return fmt.Errorf("replace cron file: %w", err)
 	}
+	d.state.DriftBaseline = baseline
 	return nil
 }
 
@@ -781,8 +806,26 @@ func (d *daemon) loadState() error {
 	if err != nil {
 		return err
 	}
-	if err := json.Unmarshal(data, &d.state); err != nil {
+	// Optional observation state must not prevent startup or invalidate the
+	// ordinary manifest, credentials and execution delivery on a bad baseline.
+	var saved struct {
+		*agentState
+		Baseline json.RawMessage `json:"driftBaseline"`
+		Pending  json.RawMessage `json:"pendingDrift"`
+	}
+	saved.agentState = &d.state
+	if err := json.Unmarshal(data, &saved); err != nil {
 		return fmt.Errorf("decode %s: %w", d.stateFile, err)
+	}
+	d.state.DriftBaseline = nil
+	d.state.PendingDrift = nil
+	if trustedDriftState(d.stateFile) {
+		if len(saved.Baseline) < maxResponseSize && json.Unmarshal(saved.Baseline, &d.state.DriftBaseline) != nil {
+			d.state.DriftBaseline = nil
+		}
+		if len(saved.Pending) < maxResponseSize && json.Unmarshal(saved.Pending, &d.state.PendingDrift) != nil {
+			d.state.PendingDrift = nil
+		}
 	}
 	return nil
 }
@@ -794,6 +837,8 @@ func (d *daemon) saveState() error {
 func (d *daemon) clearCredentials() error {
 	d.state.AgentID = ""
 	d.state.AgentToken = ""
+	d.state.DriftBaseline = nil
+	d.state.PendingDrift = nil
 	return d.saveState()
 }
 
