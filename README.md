@@ -22,7 +22,7 @@ CronCommander Agent is a lightweight Go binary that connects your servers to the
 
 ## Installation
 
-The [v2.3.0 release](https://github.com/croncommander/cc-agent/releases/tag/v2.3.0)
+The [v2.4.0 release](https://github.com/croncommander/cc-agent/releases/tag/v2.4.0)
 includes a binary and a matching `.sha256` file for each supported platform.
 
 ### Linux service installation
@@ -69,8 +69,8 @@ For Linux x86-64, the following commands download both files and check
 the binary in the same directory. Stop if any command fails.
 
 ```bash
-release=https://github.com/croncommander/cc-agent/releases/download/v2.3.0
-binary=cc-agent-2-3-0-linux-amd64
+release=https://github.com/croncommander/cc-agent/releases/download/v2.4.0
+binary=cc-agent-2-4-0-linux-amd64
 curl -fsSLO "$release/$binary" &&
   curl -fsSLO "$release/$binary.sha256" &&
   sha256sum -c "$binary.sha256"
@@ -81,7 +81,7 @@ are in `bin/`. A checksum verifies file integrity. It does not configure
 an execution account, state directory, cron access or boot service.
 
 FreeBSD and macOS require manual service configuration. Follow the
-[platform-specific setup instructions](https://croncommander.com/docs.html#manual-installation)
+[platform-specific setup instructions](https://croncommander.com/docs#manual-installation)
 for the correct binary, ownership and permissions. Protect the enrollment
 key, agent state and report queue from other users.
 
@@ -141,7 +141,7 @@ CronCommander Agent is designed with security as a first-class concern:
 | **Controlled working directory** | Jobs execute in `/var/lib/croncommander` |
 | **Systemd hardening** | ProtectSystem=strict, ProtectHome=yes, NoNewPrivileges=yes |
 
-For more details, see [Security Documentation](https://croncommander.com/docs.html#security).
+For more details, see [Security Documentation](https://croncommander.com/docs#security).
 
 ## Configuration
 
@@ -180,10 +180,17 @@ Default config location: `/etc/croncommander/config.yaml`
 
 ### Managed cron observations
 
-On Linux, set `drift_enabled: true` in an existing system-mode configuration
-to advertise observation v1 on ordinary polls. The gateway must also enable
-the feature and issue an unexpired request. User mode and other operating
-systems never advertise it. Discovery remains separate.
+Version 2.4.0 adds optional, read-only drift checks. They are off by default.
+On an existing Linux system-mode installation, set `drift_enabled: true`
+and restart the service to advertise observation v1 on ordinary polls.
+The gateway must also enable the workspace and issue an unexpired request.
+User mode and other operating systems never advertise it. Discovery remains
+separate. Keep the existing execution mode when upgrading.
+
+The service account must own the private state directory (0700) and state
+file (0600). Before relying on observations, verify normal manifest updates
+on the host. A systemd sandbox that only permits writing the final file
+can block the temporary file and atomic rename in `/etc/cron.d`.
 
 The agent records expected fingerprints during the next normal deployment
 of a changed manifest. Until then an upgraded agent reports `UNKNOWN`.
@@ -226,8 +233,8 @@ make build
 ```
 
 Produces versioned binaries and adjacent checksum files in `bin/`, e.g.
-`cc-agent-2-3-0-linux-amd64` and
-`cc-agent-2-3-0-linux-amd64.sha256`.
+`cc-agent-2-4-0-linux-amd64` and
+`cc-agent-2-4-0-linux-amd64.sha256`.
 
 For the local Docker Compose agents, build and sync the Linux amd64 artifact:
 
@@ -235,14 +242,15 @@ For the local Docker Compose agents, build and sync the Linux amd64 artifact:
 make local-linux-amd64
 ```
 
-### Publish Release
+### Stage local artifacts
 
 ```bash
 make publish
 ```
 
 Copies binaries and checksums to `releases/` and `../build/` for local
-development.
+development. A matching Git tag triggers the [public release workflow](.github/workflows/release.yml).
+Follow the [release checklist](releases/README.md#versioning) before tagging.
 
 ### Testing
 
