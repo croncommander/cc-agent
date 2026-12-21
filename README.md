@@ -12,11 +12,11 @@ CronCommander Agent is a lightweight Go binary that connects your servers to the
 ## Features
 
 - **Daemon Mode**: Long-lived agent using short HTTPS requests to `gateway.croncommander.com`
-- **Cron Synchronization**: Receives the deterministic, plan-eligible job manifest from the server and writes it to `/etc/cron.d/croncommander`. Plan enforcement stays in the control plane, so jobs suppressed after a downgrade are not deleted by the agent.
+- **Cron synchronization** applies plan-eligible schedules to the dedicated user crontab or, on supported system-mode hosts, to `/etc/cron.d/croncommander`.
 - **Cron Discovery**: Scans existing user and system cron sources for review and import
 - **Execution Wrapper**: Wraps each job to capture stdout/stderr, exit codes, and timing
 - **Bounded Durable Spool**: Retains reports across outages with configurable age, record, and byte limits
-- **Dual Modes**: User Mode (unprivileged, manages its own crontab) or System Mode (root, manages `/etc/cron.d`)
+- **Execution modes** include dedicated user, system and, from 2.5.0, monitor only.
 - **Security Hardened**: No-new-privileges, minimal environment, controlled working directory
 - **Version Injection**: Version is embedded at compile time via `-ldflags`
 
@@ -63,6 +63,56 @@ because a schedule update can replace its entire crontab. Only append
 `--configure-as-root` if you intend every managed job to run as root
 through `/etc/cron.d/croncommander`.
 
+**Check schedule publication on systemd.** With the published 2.4.0 agent,
+registration can succeed even when `NoNewPrivileges` prevents `crontab`
+from obtaining its group, or the system-mode sandbox blocks the temporary
+file required for atomic replacement. Keep those protections in place.
+Verify that a harmless test job actually runs before migrating schedules.
+
+### Linux installation changes for 2.5.0 (source tree)
+
+The public installer still defaults to 2.4.0. Use the following options only
+with a matching 2.5.0 binary, installer and gateway. The installer rejects
+these settings when targeting an older binary.
+
+* On a **fresh** host, `--monitor-only` (`--monitor`) sets
+  `execution_mode: monitor`. Registration, health and inventory continue.
+  The agent never installs a schedule and has no publishing socket. It
+  cannot stop jobs left behind by a previous installation. Review those
+  jobs and credentials explicitly before changing an existing host.
+* Set `CC_AGENT_NAME` to an optional unique 1–255 character host label.
+  Start with an ASCII letter or digit and use only letters, digits,
+  underscores, dots or hyphens. Set `CC_CAPTURE_OUTPUT=false` to turn
+  off job output capture on this host. These map to `agent_name` and
+  `capture_output` in YAML. This does not redact commands sent by discovery.
+* On systemd, managed **user mode** requires Debian-style
+  `/usr/bin/crontab` (root:crontab, 2755) and
+  `/var/spool/cron/crontabs` (root:crontab, 1730). The installer checks
+  the layout before enrollment. Other layouts, including setuid-root
+  utilities, and system mode are rejected under systemd. Do not change
+  distro file modes, grant the daemon group membership or enable writes
+  to the whole `/etc/cron.d` directory to work around that check.
+
+The daemon keeps its private group, `ProtectSystem=strict` and
+`NoNewPrivileges=yes`. Its only persistent writable path is the private
+agent state directory. The root-owned `cc-agent-cron.socket` dispatches
+one request per service instance as `cc-agent-user` with the `crontab`
+group. Only this helper can write to the protected spool. It authenticates
+the local peer UID, runs a fixed `/usr/bin/crontab -l` or `/usr/bin/crontab -`
+without a shell or account selector, and refuses an existing nonempty
+crontab lacking the CronCommander header. Reserve the entire account and
+its crontab for the agent. Jobs run as this same user, so allow only trusted
+operators to schedule commands. The helper accepts up to 1,000 five-field
+jobs, 4 KiB per command, 2 MiB per request and 1 MiB per crontab.
+Commands and crontab diagnostics are omitted from helper errors.
+
+Check `systemctl status cc-agent-cron.socket cc-agent` on a managed
+systemd host. The service runs a read-only check on startup and refuses
+to start if the helper cannot list schedules. With the matching verifier,
+set `CC_AGENT_VERSION=2.5.0` and explicitly allow its restart check.
+Test a real execution after installation and again after reboot. Neither
+the startup check nor the verifier installs a test schedule.
+
 ### Manual download and verification
 
 For Linux x86-64, the following commands download both files and check
@@ -107,7 +157,7 @@ cc-agent exec --job-id abc123 -- /path/to/script.sh arg1 arg2
 This captures:
 - Start time and duration
 - Exit code
-- stdout/stderr output (capped at 256KB each)
+- stdout/stderr output when enabled (capped at 256 KiB each)
 - Executing user and UID
 
 ### Discovery
@@ -121,6 +171,11 @@ cc-agent discover --config /etc/croncommander/config.yaml
 
 User mode scans the agent user's crontab. System mode also scans
 `/etc/crontab` and `/etc/cron.d`, excluding CronCommander-managed entries.
+Monitor mode checks accessible sources only. A restricted personal crontab
+can be omitted while readable system entries are still reported. Discovery
+skips links and backup names in the system cron directory. A scan fails if
+it cannot read any source. A missing entry in such an inventory does not
+prove that a job is absent.
 
 ### Version
 
@@ -135,6 +190,7 @@ CronCommander Agent is designed with security as a first-class concern:
 | Feature | Description |
 |---------|-------------|
 | **User Mode (default)** | Agent runs as `cc-agent-user`, manages its own crontab only |
+| **Monitor Mode (2.5.0)** | No schedule publication or managed execution |
 | **System Mode** | Opt-in root mode for `/etc/cron.d` management |
 | **No-new-privileges** | Uses `PR_SET_NO_NEW_PRIVS` to prevent setuid escalation (Linux 3.5+) |
 | **Minimal environment** | Only PATH, HOME, LANG, and LC_ALL are set |
@@ -166,8 +222,12 @@ spool_retention: 720h
 # Local development only; leave false in production
 allow_insecure_http: false
 
-# Execution mode: "user" (default) or "system"
+# user (default), system or monitor (2.5.0+, fresh installations)
 execution_mode: user
+
+# Optional 2.5.0+ settings. Set the alias only on first enrollment.
+# agent_name: db-madrid-02
+capture_output: true
 
 # Full host cron scan interval (minimum 5m)
 discovery_interval: 24h
@@ -177,6 +237,33 @@ drift_enabled: false
 ```
 
 Default config location: `/etc/croncommander/config.yaml`
+
+### Fleet enrollment and privacy in 2.5.0
+
+Every installation has a separate private state file. Keep the 0600 file and
+its 0700 directory across upgrades. Exclude both state and spool from server
+images. A random proof saved before the initial request allows recovery if
+that response is lost. After successful enrollment the token replaces the
+proof. A duplicate host name from another installation returns HTTP 409.
+Check the account limit, restore the right machine's state or use a unique
+alias for a new installation. Never copy a token from a different host.
+Stagger enrollments and reserve capacity for retries. The default limit is
+ten attempts per workspace per ten minutes. Retry-After is honored with
+jitter up to a one-hour base delay. Local reports cannot bypass that wait.
+
+The service reads the host zone at startup and sends an optional IANA name
+on polls. Restart after a zone change. Unsupported zones stay unconfirmed.
+YAML with unknown keys, invalid types or multiple documents fails closed.
+Keep exactly one document and review custom fields before upgrading.
+
+Set `capture_output: false` and restart to discard stdout and stderr. The
+agent requests a fresh manifest when that policy changes. Verify the new
+wrappers include `--no-output` before running sensitive tasks. The daemon
+also filters output before local spooling and transmission, including
+retries. Pre-existing spool files are not immediately erased, and old
+wrappers may still write fallback files while disconnected. Exit code,
+duration, identity, command and discovery inventory still reach the service.
+Keep secrets out of command lines. Configure server-side retention separately.
 
 ### Managed cron observations
 

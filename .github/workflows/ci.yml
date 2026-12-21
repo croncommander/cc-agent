@@ -33,3 +33,8 @@ jobs:
         run: |
           cd bin
           sha256sum --check ./*.sha256
+      - name: Check packaged binaries for known vulnerabilities
+        run: |
+          for checksum in bin/*.sha256; do
+            govulncheck -mode=binary "${checksum%.sha256}"
+          done
