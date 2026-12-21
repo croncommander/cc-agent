@@ -498,15 +498,63 @@ func (d *daemon) syncSystemCron(systemFile string, manifest protocol.PollRespons
 	if d.driftCapable() {
 		baseline = newDriftBaseline(d.state.AgentID, manifest, content)
 	}
+	// Debian cron compares whole seconds. It only looks for new files when
+	// the directory mtime changes, and can reuse a known file if its mtime
+	// is unchanged. Read both before creating the temporary directory entry.
+	dir := filepath.Dir(systemFile)
+	parent, err := os.Stat(dir)
+	if err != nil {
+		return fmt.Errorf("inspect cron directory: %w", err)
+	}
+	previous, err := os.Lstat(systemFile)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("inspect cron file: %w", err)
+	}
+	waitForCronTick(parent, previous)
 	tmpFile := systemFile + ".tmp"
 	if err := os.WriteFile(tmpFile, content, 0644); err != nil {
 		return fmt.Errorf("write cron file: %w", err)
+	}
+	if previous != nil {
+		if err := checkCronTick(tmpFile, previous); err != nil {
+			_ = os.Remove(tmpFile)
+			return err
+		}
 	}
 	if err := os.Rename(tmpFile, systemFile); err != nil {
 		_ = os.Remove(tmpFile)
 		return fmt.Errorf("replace cron file: %w", err)
 	}
+	if err := checkCronTick(dir, parent); err != nil {
+		return err
+	}
 	d.state.DriftBaseline = baseline
+	return nil
+}
+
+func waitForCronTick(parent, previous os.FileInfo) {
+	// At most two distinct seconds can collide. Never wait until a timestamp
+	// in the distant future, e.g. after the system clock was corrected.
+	for i := 0; i < 2; i++ {
+		now := time.Now()
+		if now.Unix() != parent.ModTime().Unix() && (previous == nil || now.Unix() != previous.ModTime().Unix()) {
+			return
+		}
+		// Leave room for the kernel's coarse filesystem timestamp clock.
+		time.Sleep(time.Second - time.Duration(now.Nanosecond()) + 20*time.Millisecond)
+	}
+}
+
+func checkCronTick(path string, previous os.FileInfo) error {
+	current, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("check cron publication: %w", err)
+	}
+	if current.ModTime().Unix() == previous.ModTime().Unix() {
+		// Let the normal poll retry the manifest rather than acknowledge a
+		// publication cron could miss, even if the wall clock moved.
+		return fmt.Errorf("cron timestamp unchanged for %s", path)
+	}
 	return nil
 }
 
