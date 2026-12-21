@@ -23,6 +23,7 @@ var (
 	execSpoolMaxBytes   int64
 	execSpoolMaxRecords int
 	execSpoolRetention  time.Duration
+	execNoOutput        bool
 )
 
 var execCmd = &cobra.Command{
@@ -41,6 +42,7 @@ Example:
 
 func init() {
 	rootCmd.AddCommand(execCmd)
+	execCmd.Flags().BoolVar(&execNoOutput, "no-output", false, "Discard stdout and stderr without capturing them")
 	execCmd.Flags().StringVarP(&execJobID, "job-id", "j", "", "Job ID for this execution")
 	execCmd.Flags().StringVar(&execSocketPath, "socket-path", "", "Path to daemon socket")
 	execCmd.Flags().StringVar(&execSpoolDir, "spool-dir", "", "Fallback report spool directory")
@@ -115,11 +117,13 @@ func runExec(cmd *cobra.Command, args []string) {
 	// Execute the command
 	startTime := time.Now()
 
-	stdout := newLimitedBuffer()
-	stderr := newLimitedBuffer()
+	var stdout, stderr *limitedBuffer
 	execCmd := exec.Command(commandArgs[0], commandArgs[1:]...)
-	execCmd.Stdout = stdout
-	execCmd.Stderr = stderr
+	if !execNoOutput {
+		stdout, stderr = newLimitedBuffer(), newLimitedBuffer()
+		execCmd.Stdout = stdout
+		execCmd.Stderr = stderr
+	}
 	execCmd.Env = minimalEnv
 	execCmd.Dir = workDir
 
@@ -133,13 +137,13 @@ func runExec(cmd *cobra.Command, args []string) {
 			exitCode = exitError.ExitCode()
 		} else {
 			exitCode = 1
-			stderr.WriteString(fmt.Sprintf("\nExecution error: %v", err))
+			if !execNoOutput {
+				stderr.WriteString(fmt.Sprintf("\nExecution error: %v", err))
+			}
 		}
 	}
 
-	// Create execution report with full audit information.
-	// SECURITY: Log exact command, timestamp, UID, and exit status for auditability.
-	// Commands are NOT redacted or rewritten.
+	// Preserve the command and bounded output in the execution report only.
 	report := protocol.ExecutionReportPayload{
 		JobID:         execJobID,
 		Command:       strings.Join(commandArgs, " "),
@@ -147,15 +151,14 @@ func runExec(cmd *cobra.Command, args []string) {
 		ExecutingUID:  executingUID,
 		ExecutingUser: executingUser,
 		Warning:       securityWarning,
-		Stdout:        stdout.String(),
-		Stderr:        stderr.String(),
 		StartTime:     startTime.Format(time.RFC3339),
 		DurationMs:    int(duration.Milliseconds()),
 	}
 
-	// Log for local audit trail
-	log.Printf("Job executed: job=%s user=%s uid=%d exit=%d cmd=%q",
-		execJobID, executingUser, executingUID, exitCode, report.Command)
+	if !execNoOutput {
+		report.Stdout, report.Stderr = stdout.String(), stderr.String()
+	}
+	logExecution(report)
 
 	eventID, idErr := newEventID()
 	if idErr != nil {
@@ -168,9 +171,10 @@ func runExec(cmd *cobra.Command, args []string) {
 				spoolDir = filepath.Join(filepath.Dir(effectiveSocketPath()), "spool")
 			}
 			policy := spoolPolicy{
-				maxBytes:   execSpoolMaxBytes,
-				maxRecords: execSpoolMaxRecords,
-				retention:  execSpoolRetention,
+				suppressOutput: execNoOutput,
+				maxBytes:       execSpoolMaxBytes,
+				maxRecords:     execSpoolMaxRecords,
+				retention:      execSpoolRetention,
 			}
 			if spoolErr := writeSpoolRecordWithPolicy(spoolDir, record, policy); spoolErr != nil {
 				fmt.Fprintf(os.Stderr,
@@ -186,6 +190,12 @@ func runExec(cmd *cobra.Command, args []string) {
 
 	// Exit with the same code as the wrapped command
 	os.Exit(exitCode)
+}
+
+// Cron may forward stderr to a local mailbox. Keep commands and output out of it.
+func logExecution(report protocol.ExecutionReportPayload) {
+	log.Printf("Job executed: job=%q user=%q uid=%d exit=%d",
+		report.JobID, report.ExecutingUser, report.ExecutingUID, report.ExitCode)
 }
 
 func effectiveSocketPath() string {

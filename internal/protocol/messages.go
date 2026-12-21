@@ -18,6 +18,8 @@ type RegisterResponse struct {
 }
 
 type PollRequest struct {
+	ExecutionMode   string `json:"executionMode,omitempty"`
+	TimeZone        string `json:"timeZone,omitempty"`
 	ManifestVersion string `json:"manifestVersion,omitempty"`
 	Version         string `json:"version,omitempty"`
 	DriftVersion    int    `json:"driftVersion,omitempty"`

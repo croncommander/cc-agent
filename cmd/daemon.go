@@ -83,6 +83,9 @@ func getSocketPathWithBase(baseDir string) string {
 }
 
 type Config struct {
+	Version           string `yaml:"version"`
+	AgentName         string `yaml:"agent_name"`
+	CaptureOutput     *bool  `yaml:"capture_output"`
 	ApiKey            string `yaml:"api_key"`
 	ServerURL         string `yaml:"server_url"`
 	ExecutionMode     string `yaml:"execution_mode"`
@@ -97,6 +100,8 @@ type Config struct {
 }
 
 type agentState struct {
+	EnrollmentSecret string            `json:"enrollmentSecret,omitempty"`
+	SuppressOutput   bool              `json:"suppressOutput,omitempty"`
 	AgentID          string            `json:"agentId"`
 	AgentToken       string            `json:"agentToken"`
 	ManifestVersion  string            `json:"manifestVersion,omitempty"`
@@ -107,6 +112,7 @@ type agentState struct {
 }
 
 type daemon struct {
+	timeZone       string
 	apiKey         string
 	serverURL      string
 	hostname       string
@@ -130,7 +136,10 @@ type daemon struct {
 }
 
 func runDaemon(cmd *cobra.Command, args []string) {
-	config, configPath := loadConfig()
+	config, configPath, configErr := loadConfigWithPrimary(daemonConfigFile)
+	if configErr != nil {
+		log.Fatal(configErr)
+	}
 
 	apiKey := daemonKey
 	serverURL := daemonServer
@@ -173,6 +182,13 @@ func runDaemon(cmd *cobra.Command, args []string) {
 		log.Fatal("API key is required. Use --key or set api_key in the config file")
 	}
 
+	if err := validateExecutionMode(executionMode); err != nil {
+		log.Fatal(err)
+	}
+	hostname, err := agentHostname(config)
+	if err != nil {
+		log.Fatal(err)
+	}
 	isRoot := os.Geteuid() == 0
 	if executionMode == "system" && !isRoot {
 		log.Fatal("Execution mode 'system' requires root privileges")
@@ -186,7 +202,8 @@ func runDaemon(cmd *cobra.Command, args []string) {
 	d := &daemon{
 		apiKey:         apiKey,
 		serverURL:      normalizedURL,
-		hostname:       getHostname(),
+		hostname:       hostname,
+		timeZone:       hostTimeZone("/etc/localtime", "/etc/timezone"),
 		osType:         getOsInfo(),
 		executionMode:  executionMode,
 		isRoot:         isRoot,
@@ -226,11 +243,7 @@ func runDaemon(cmd *cobra.Command, args []string) {
 	d.run()
 }
 
-func loadConfig() (*Config, string) {
-	return loadConfigWithPrimary(daemonConfigFile)
-}
-
-func loadConfigWithPrimary(primary string) (*Config, string) {
+func loadConfigWithPrimary(primary string) (*Config, string, error) {
 	configPaths := []string{
 		primary,
 		"/etc/croncommander/config.yaml",
@@ -245,18 +258,31 @@ func loadConfigWithPrimary(primary string) (*Config, string) {
 		}
 		seen[path] = true
 		data, err := os.ReadFile(path)
-		if err != nil {
+		if os.IsNotExist(err) && (path != primary || primary == "/etc/croncommander/config.yaml") {
 			continue
 		}
-		var config Config
-		if err := yaml.Unmarshal(data, &config); err != nil {
-			log.Printf("Ignoring invalid config %s: %v", path, err)
-			continue
+		if err != nil {
+			return nil, "", fmt.Errorf("cannot read agent configuration %q", path)
+		}
+		config, err := decodeConfig(data)
+		if err != nil {
+			return nil, "", fmt.Errorf("invalid agent configuration %q: %w", path, err)
 		}
 		log.Printf("Loaded config from %s", path)
-		return &config, path
+		return config, path, nil
 	}
-	return nil, ""
+	return nil, "", nil
+}
+
+func decodeConfig(data []byte) (*Config, error) {
+	var config Config
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&config); err != nil || decoder.Decode(new(any)) != io.EOF {
+		// YAML type errors may include the value of an enrollment key.
+		return nil, errors.New("check YAML syntax and field types")
+	}
+	return &config, nil
 }
 
 func defaultRuntimePaths(configPath string) (string, string) {
@@ -274,7 +300,8 @@ func defaultRuntimePaths(configPath string) (string, string) {
 func normalizeServerURL(rawURL string, allowInsecureHTTP bool) (string, error) {
 	parsed, err := url.Parse(rawURL)
 	if err != nil {
-		return "", err
+		// url.Parse errors can include the entire input, including credentials.
+		return "", errors.New("invalid gateway origin URL")
 	}
 	if parsed.Scheme != "https" && parsed.Scheme != "http" {
 		return "", fmt.Errorf("scheme must be https")
@@ -323,9 +350,9 @@ func (d *daemon) run() {
 			}
 		}
 
-		delay := jitteredRetry(currentRetry)
+		delay := gatewayRetryDelay(err, jitteredRetry(currentRetry))
 		log.Printf("Gateway request failed: %v; retrying in %v", err, delay.Round(time.Second))
-		if !d.sleep(delay) {
+		if !d.waitForRetry(delay) {
 			return
 		}
 		currentRetry *= 2
@@ -346,6 +373,9 @@ func (d *daemon) cycle() error {
 	}
 	if d.discoveryDue(time.Now()) {
 		if err := d.discoverAndReport(defaultDiscoveryScanner()); err != nil {
+			if statusCode(err) == http.StatusTooManyRequests {
+				return err
+			}
 			log.Printf("Cron discovery failed: %v", err)
 		}
 	}
@@ -353,6 +383,10 @@ func (d *daemon) cycle() error {
 }
 
 func (d *daemon) register() error {
+	secret, err := d.beginEnrollment()
+	if err != nil {
+		return err
+	}
 	request := protocol.RegisterRequest{
 		Hostname:      d.hostname,
 		Os:            d.osType,
@@ -361,16 +395,21 @@ func (d *daemon) register() error {
 		Version:       version,
 	}
 	var response protocol.RegisterResponse
-	err := d.postJSON("/api/v2/agents/register", map[string]string{
-		"X-CC-API-Key": d.apiKey,
+	err = d.postJSON("/api/v2/agents/register", map[string]string{
+		"X-CC-Enrollment-Secret": secret,
+		"X-CC-API-Key":           d.apiKey,
 	}, request, &response)
 	if err != nil {
+		if statusCode(err) == http.StatusConflict {
+			return fmt.Errorf("registration failed: %w (check plan capacity and unique agent_name, or restore original state)", err)
+		}
 		return fmt.Errorf("registration failed: %w", err)
 	}
 	if response.AgentID == "" || response.AgentToken == "" {
 		return errors.New("registration response omitted agent credentials")
 	}
 
+	d.state.EnrollmentSecret = ""
 	d.state.AgentID = response.AgentID
 	d.state.AgentToken = response.AgentToken
 	d.state.DriftBaseline = nil
@@ -384,6 +423,7 @@ func (d *daemon) register() error {
 	if err := d.saveState(); err != nil {
 		d.state.AgentID = ""
 		d.state.AgentToken = ""
+		d.state.EnrollmentSecret = secret
 		return fmt.Errorf("persist registration credentials: %w", err)
 	}
 	log.Printf("Registration successful. Agent ID: %s", d.state.AgentID)
@@ -396,8 +436,14 @@ func (d *daemon) poll() error {
 
 func (d *daemon) pollWithSystemFile(systemFile string) error {
 	request := protocol.PollRequest{
+		TimeZone:        d.timeZone,
 		ManifestVersion: d.state.ManifestVersion,
 		Version:         version,
+	}
+	if d.executionMode == "monitor" {
+		request.ExecutionMode = "monitor"
+	} else if d.state.SuppressOutput != d.spoolPolicy.suppressOutput {
+		request.ManifestVersion = ""
 	}
 	if d.driftCapable() {
 		request.DriftVersion = driftVersion
@@ -407,6 +453,10 @@ func (d *daemon) pollWithSystemFile(systemFile string) error {
 	err := d.postJSON(path, d.authorizationHeaders(), request, &response)
 	if err != nil {
 		return fmt.Errorf("poll failed: %w", err)
+	}
+	// Even a legacy gateway returning a changed manifest cannot enable writes.
+	if d.executionMode == "monitor" {
+		return nil
 	}
 	if response.ManifestVersion == "" {
 		return errors.New("poll response omitted manifest version")
@@ -421,6 +471,7 @@ func (d *daemon) pollWithSystemFile(systemFile string) error {
 			}
 			return fmt.Errorf("apply job manifest: %w", err)
 		}
+		d.state.SuppressOutput = d.spoolPolicy.suppressOutput
 		d.state.ManifestVersion = response.ManifestVersion
 		if err := d.saveState(); err != nil {
 			return fmt.Errorf("persist manifest version: %w", err)
@@ -431,6 +482,9 @@ func (d *daemon) pollWithSystemFile(systemFile string) error {
 }
 
 func (d *daemon) syncCron(systemFile string, manifest protocol.PollResponse) error {
+	if d.executionMode == "monitor" {
+		return errors.New("monitor mode cannot publish cron jobs")
+	}
 	if d.executionMode == "system" {
 		return d.syncSystemCron(systemFile, manifest)
 	}
@@ -457,12 +511,15 @@ func (d *daemon) syncSystemCron(systemFile string, manifest protocol.PollRespons
 }
 
 func (d *daemon) syncUserCron(jobs []protocol.JobDefinition) error {
+	if path := os.Getenv("CC_USER_CRON_SOCKET"); path != "" {
+		return publishUserCron(path, jobs, d.spoolDir, d.spoolPolicy)
+	}
 	content := generateCronContentWithPolicy(jobs, false, d.spoolDir, d.spoolPolicy)
 	command := exec.Command("crontab", "-")
 	command.Stdin = bytes.NewReader(content)
-	output, err := command.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("update user crontab: %w: %s", err, strings.TrimSpace(string(output)))
+	// A crontab diagnostic can quote the submitted command or its arguments.
+	if err := command.Run(); err != nil {
+		return fmt.Errorf("update user crontab: %w", err)
 	}
 	return nil
 }
@@ -523,6 +580,9 @@ func generateCronContentWithPolicy(
 		buf.WriteString(fmt.Sprintf("%d", policy.maxRecords))
 		buf.WriteString(" --spool-retention ")
 		writeShellQuote(&buf, policy.retention.String())
+		if policy.suppressOutput {
+			buf.WriteString(" --no-output")
+		}
 		buf.WriteString(" -- /bin/sh -c ")
 		writeShellQuote(&buf, job.Command)
 		buf.WriteByte('\n')
@@ -626,7 +686,7 @@ func (d *daemon) handleSocketConnection(conn net.Conn) {
 	var report protocol.LocalExecutionReport
 	if err := decoder.Decode(&report); err != nil || !validEventID(report.EventID) {
 		d.writeSocketAck(conn, false, "invalid execution report")
-		log.Printf("Failed to decode execution report: %v", err)
+		log.Print("Invalid execution report")
 		return
 	}
 
@@ -637,7 +697,7 @@ func (d *daemon) handleSocketConnection(conn net.Conn) {
 	}
 
 	d.writeSocketAck(conn, true, "")
-	log.Printf("Execution report spooled: event=%s job=%s exitCode=%d",
+	log.Printf("Execution report spooled: event=%s job=%q exitCode=%d",
 		report.EventID, report.Payload.JobID, report.Payload.ExitCode)
 	select {
 	case d.wake <- struct{}{}:
@@ -730,6 +790,9 @@ func (d *daemon) sendReport(record protocol.SpooledReport) error {
 	path := fmt.Sprintf("/api/v2/agents/%s/execution-reports", url.PathEscape(d.state.AgentID))
 	headers := d.authorizationHeaders()
 	headers["Idempotency-Key"] = record.EventID
+	if d.spoolPolicy.suppressOutput {
+		record.Payload.Stdout, record.Payload.Stderr = "", ""
+	}
 	var response protocol.ReportResponse
 	if err := d.postJSON(path, headers, record.Payload, &response); err != nil {
 		return err
@@ -785,14 +848,13 @@ func (d *daemon) postJSON(path string, headers map[string]string, requestBody an
 		return errors.New("gateway response exceeded 1 MiB")
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return &httpStatusError{
-			status: response.StatusCode,
-			body:   strings.TrimSpace(string(responseData)),
-		}
+		// Preserve retry and credential rotation decisions without retaining or
+		// logging a response body that could echo submitted credentials or data.
+		return &httpStatusError{status: response.StatusCode, retryAfter: retryAfter(response.Header.Get("Retry-After"), time.Now())}
 	}
 	if responseBody != nil && len(responseData) > 0 {
 		if err := json.Unmarshal(responseData, responseBody); err != nil {
-			return fmt.Errorf("decode gateway response: %w", err)
+			return errors.New("decode gateway response: invalid JSON or unexpected field type")
 		}
 	}
 	return nil
@@ -967,15 +1029,12 @@ func jitteredRetry(base time.Duration) time.Duration {
 }
 
 type httpStatusError struct {
-	status int
-	body   string
+	retryAfter time.Duration
+	status     int
 }
 
 func (e *httpStatusError) Error() string {
-	if e.body == "" {
-		return fmt.Sprintf("gateway returned HTTP %d", e.status)
-	}
-	return fmt.Sprintf("gateway returned HTTP %d: %s", e.status, e.body)
+	return fmt.Sprintf("gateway returned HTTP %d", e.status)
 }
 
 func statusCode(err error) int {
@@ -984,14 +1043,6 @@ func statusCode(err error) int {
 		return statusError.status
 	}
 	return 0
-}
-
-func getHostname() string {
-	hostname, err := os.Hostname()
-	if err != nil {
-		return "unknown"
-	}
-	return hostname
 }
 
 func getOsInfo() string {

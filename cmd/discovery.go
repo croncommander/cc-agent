@@ -39,6 +39,9 @@ var (
 	userCronPattern    = regexp.MustCompile(`^(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(.+)$`)
 	systemCronPattern  = regexp.MustCompile(`^(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(.+)$`)
 	environmentPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*\s*=`)
+	cronFileName       = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	cronUserName       = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_.-]*\$?$`)
+	cronField          = regexp.MustCompile(`^[a-zA-Z0-9*/,-]+$`)
 )
 
 var discoverCmd = &cobra.Command{
@@ -72,12 +75,15 @@ func defaultDiscoveryScanner() discoveryScanner {
 		systemCrontab: "/etc/crontab",
 		cronDir:       "/etc/cron.d",
 		listCrontab: func() ([]byte, error) {
+			if path := os.Getenv("CC_USER_CRON_SOCKET"); path != "" {
+				return listUserCron(path)
+			}
 			output, err := exec.Command("crontab", "-l").CombinedOutput()
 			if err != nil {
 				if strings.Contains(strings.ToLower(string(output)), "no crontab") {
 					return nil, nil
 				}
-				return nil, fmt.Errorf("list user crontab: %w: %s", err, strings.TrimSpace(string(output)))
+				return nil, fmt.Errorf("list user crontab: %w", err)
 			}
 			return output, nil
 		},
@@ -91,7 +97,10 @@ func defaultDiscoveryScanner() discoveryScanner {
 }
 
 func runDiscover(cmd *cobra.Command, args []string) error {
-	config, configPath := loadConfigWithPrimary(discoverConfigFile)
+	config, configPath, configErr := loadConfigWithPrimary(discoverConfigFile)
+	if configErr != nil {
+		return configErr
+	}
 	apiKey := discoverKey
 	serverURL := discoverServer
 	executionMode := "user"
@@ -115,6 +124,13 @@ func runDiscover(cmd *cobra.Command, args []string) error {
 		}
 		allowInsecureHTTP = config.AllowInsecureHTTP
 	}
+	if err := validateExecutionMode(executionMode); err != nil {
+		return err
+	}
+	hostname, err := agentHostname(config)
+	if err != nil {
+		return err
+	}
 	normalizedURL, err := normalizeServerURL(serverURL, allowInsecureHTTP)
 	if err != nil {
 		return fmt.Errorf("invalid gateway URL: %w", err)
@@ -122,7 +138,7 @@ func runDiscover(cmd *cobra.Command, args []string) error {
 	d := &daemon{
 		apiKey:        apiKey,
 		serverURL:     normalizedURL,
-		hostname:      getHostname(),
+		hostname:      hostname,
 		osType:        getOsInfo(),
 		executionMode: executionMode,
 		isRoot:        os.Geteuid() == 0,
@@ -240,11 +256,20 @@ func (d *daemon) discoverAndReport(scanner discoveryScanner) error {
 
 func (scanner discoveryScanner) scan() ([]protocol.DiscoveredJob, time.Time, error) {
 	var jobs []protocol.DiscoveredJob
+	monitor := scanner.executionMode == "monitor"
+	readSource := false
 	currentUser := scanner.currentUser()
 	if scanner.listCrontab != nil {
 		content, err := scanner.listCrontab()
-		if err != nil {
+		if err != nil && !monitor {
 			return nil, time.Time{}, err
+		}
+		if err != nil {
+			// A confined monitor may be unable to run the setgid crontab
+			// utility. Never parse stderr or attempt to elevate privileges.
+			content = nil
+		} else {
+			readSource = true
 		}
 		parsed, err := parseCronContent(
 			content, "crontab:"+currentUser, currentUser, false)
@@ -253,18 +278,19 @@ func (scanner discoveryScanner) scan() ([]protocol.DiscoveredJob, time.Time, err
 		}
 		jobs = append(jobs, parsed...)
 	}
-	if scanner.executionMode == "system" {
+	if scanner.executionMode == "system" || monitor {
 		if content, err := readBoundedRegularFile(scanner.systemCrontab); err == nil {
+			readSource = true
 			parsed, parseErr := parseCronContent(content, scanner.systemCrontab, "", true)
 			if parseErr != nil {
 				return nil, time.Time{}, parseErr
 			}
 			jobs = append(jobs, parsed...)
-		} else if !errors.Is(err, os.ErrNotExist) {
+		} else if !errors.Is(err, os.ErrNotExist) && !(monitor && errors.Is(err, os.ErrPermission)) {
 			return nil, time.Time{}, err
 		}
 		entries, err := os.ReadDir(scanner.cronDir)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err != nil && !errors.Is(err, os.ErrNotExist) && !(monitor && errors.Is(err, os.ErrPermission)) {
 			return nil, time.Time{}, fmt.Errorf("read %s: %w", scanner.cronDir, err)
 		}
 		for _, entry := range entries {
@@ -274,17 +300,27 @@ func (scanner discoveryScanner) scan() ([]protocol.DiscoveredJob, time.Time, err
 			if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || entry.Name() == "croncommander" {
 				continue
 			}
+			if monitor && (!entry.Type().IsRegular() || !cronFileName.MatchString(entry.Name())) {
+				continue
+			}
 			path := filepath.Join(scanner.cronDir, entry.Name())
 			content, err := readBoundedRegularFile(path)
+			if monitor && (errors.Is(err, os.ErrPermission) || errors.Is(err, os.ErrNotExist)) {
+				continue
+			}
 			if err != nil {
 				return nil, time.Time{}, err
 			}
+			readSource = true
 			parsed, err := parseCronContent(content, path, "", true)
 			if err != nil {
 				return nil, time.Time{}, err
 			}
 			jobs = append(jobs, parsed...)
 		}
+	}
+	if monitor && !readSource {
+		return nil, time.Time{}, errors.New("no readable cron sources in monitor mode")
 	}
 	if len(jobs) > maxDiscoveryJobs {
 		jobs = jobs[:maxDiscoveryJobs]
@@ -342,6 +378,9 @@ func parseCronContent(
 		runAsUser := defaultUser
 		if systemFormat {
 			runAsUser = match[6]
+			if !cronUserName.MatchString(runAsUser) || !validCronFields(match[1:6]) {
+				continue
+			}
 			commandIndex = 7
 		}
 		command := strings.TrimSpace(match[commandIndex])
@@ -363,6 +402,18 @@ func parseCronContent(
 		return nil, fmt.Errorf("parse %s: %w", sourceFile, err)
 	}
 	return jobs, nil
+}
+
+func validCronFields(fields []string) bool {
+	if len(fields) != 5 {
+		return false
+	}
+	for _, field := range fields {
+		if !cronField.MatchString(field) {
+			return false
+		}
+	}
+	return true
 }
 
 func isManagedCronCommand(command string) bool {

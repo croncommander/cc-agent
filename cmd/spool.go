@@ -21,9 +21,10 @@ const (
 )
 
 type spoolPolicy struct {
-	maxBytes   int64
-	maxRecords int
-	retention  time.Duration
+	suppressOutput bool
+	maxBytes       int64
+	maxRecords     int
+	retention      time.Duration
 }
 
 type spoolFile struct {
@@ -46,6 +47,7 @@ func spoolPolicyFromConfig(config *Config) (spoolPolicy, error) {
 	if config == nil {
 		return policy, nil
 	}
+	policy.suppressOutput = config.CaptureOutput != nil && !*config.CaptureOutput
 	if config.SpoolMaxBytes < 0 {
 		return spoolPolicy{}, errors.New("spool_max_bytes must be positive")
 	}
@@ -106,6 +108,9 @@ func writeSpoolRecordWithPolicy(
 	policy = policy.normalized()
 	if err := policy.validate(); err != nil {
 		return err
+	}
+	if policy.suppressOutput {
+		record.Payload.Stdout, record.Payload.Stderr = "", ""
 	}
 	data, err := json.Marshal(record)
 	if err != nil {
