@@ -14,29 +14,44 @@ CronCommander Agent is a lightweight Go binary that connects your servers to the
 - **Daemon Mode**: Long-lived agent using short HTTPS requests to `gateway.croncommander.com`
 - **Cron synchronization** applies plan-eligible schedules to the dedicated user crontab or, on supported system-mode hosts, to `/etc/cron.d/croncommander`.
 - **Cron Discovery**: Scans existing user and system cron sources for review and import
-- **Execution Wrapper**: Wraps each job to capture stdout/stderr, exit codes, and timing
+- **Execution Wrapper**: Reports exit codes and timing for managed jobs, with optional stdout and stderr capture
 - **Bounded Durable Spool**: Retains reports across outages with configurable age, record, and byte limits
-- **Execution modes** include dedicated user, system and, from 2.5.0, monitor only.
+- **Execution modes** include dedicated user, system and monitor only.
 - **Security Hardened**: No-new-privileges, minimal environment, controlled working directory
 - **Version Injection**: Version is embedded at compile time via `-ldflags`
 
 ## Installation
 
-The [v2.4.0 release](https://github.com/croncommander/cc-agent/releases/tag/v2.4.0)
-includes a binary and a matching `.sha256` file for each supported platform.
+The [v2.5.0 release](https://github.com/croncommander/cc-agent/releases/tag/v2.5.0)
+includes eight binaries, each with a matching `.sha256` file. The
+[Linux installer](https://croncommander.com/install.sh) and the
+[installation verifier](https://croncommander.com/verify-install.sh)
+both default to 2.5.0. For an existing installation, see
+[Update an agent](https://croncommander.com/docs#update-agent) before
+replacing files. Preserve the service account, mode, configuration and private state.
 
 ### Linux service installation
 
-Use a host you administer with Bash, cron, systemd, OpenRC or SysV init,
-and root or sudo access. The installer supports x86-64, ARM64 and 32-bit
-x86. It needs curl or wget and either sha256sum or shasum. Allow outbound
-HTTPS to GitHub release assets and `gateway.croncommander.com`.
+Use a Linux host you administer with Bash, cron, root or sudo access and
+one of systemd, OpenRC or SysV init. The installer supports x86-64, ARM64
+and 32-bit x86. The commands below use curl. Allow outbound HTTPS to
+`croncommander.com`, GitHub release assets and `gateway.croncommander.com`.
+The installer needs curl or wget and either sha256sum or shasum.
 
-1. Choose the correct workspace in Console. Open **Connect a server** or
-   **Settings → Workspace API Key**, depending on your console version.
-   If your initial **Default** workspace has no saved enrollment key, rotate
-   it and copy the new key. Rotation invalidates the previous enrollment
-   key immediately. Store the new key in a secret manager.
+Choose the execution mode **before installing**.
+
+| Goal | Installer command | Requirements |
+|---|---|---|
+| Manage schedules as a dedicated user | `bash croncommander-install.sh` | Default. Reserve the entire `cc-agent-user` crontab. On systemd, check the [publisher requirements](#managed-user-mode-on-systemd) first. |
+| Inventory readable cron entries only | `bash croncommander-install.sh --monitor-only` | Fresh host and service account. No schedule publication or managed execution. |
+| Run every managed job as root | `bash croncommander-install.sh --configure-as-root` | OpenRC or SysV init only. Reserve `/etc/cron.d/croncommander` for the agent. The installer rejects system mode under systemd. |
+
+1. Choose the correct workspace in the [console](https://console.croncommander.com/).
+   Open **Connect a server**. The first **Default** workspace does not show
+   an enrollment key at signup. If you have no saved key, choose **Rotate
+   enrollment key**, type the exact workspace name and confirm. Rotation
+   invalidates the previous enrollment key immediately. Copy the new key
+   while it is visible and store it in a secret manager.
 2. In a directory only you can access, download and inspect the script.
 
    ```bash
@@ -44,7 +59,8 @@ HTTPS to GitHub release assets and `gateway.croncommander.com`.
    less croncommander-install.sh
    ```
 
-3. Run the reviewed script in Bash. Paste the enrollment key at the hidden
+3. Run **one** command from the table above in Bash. The example below
+   installs managed user mode. Paste the enrollment key at the hidden
    terminal prompt. For automation, inject `CC_API_KEY` into the Bash
    process using your secret manager. Keep secrets out of command history.
 
@@ -54,44 +70,31 @@ HTTPS to GitHub release assets and `gateway.croncommander.com`.
 
 4. Look for your hostname and a recent heartbeat in **Agents**. On a
    systemd host, check the service with `sudo systemctl status cc-agent`.
-   Inspect the first scheduled run in **Activity**.
+   For a managed installation, [verify the service](#verify-a-linux-installation)
+   and confirm a harmless test job runs. In monitor-only mode, check the
+   discovered inventory instead.
 
-The installer fetches the agent and its adjacent SHA-256 checksum and
-verifies the download before replacing an installed binary. The default
-service runs as `cc-agent-user`. Reserve that account for CronCommander
-because a schedule update can replace its entire crontab. Only append
-`--configure-as-root` if you intend every managed job to run as root
-through `/etc/cron.d/croncommander`.
+The installer checks the downloaded binary against its adjacent SHA-256
+checksum and verifies its embedded version. In monitor-only mode, the
+agent registers, sends heartbeats and reports readable inventory. It has
+no publishing socket and cannot stop jobs left by an earlier installation.
+Review existing schedules and credentials before changing any host's mode.
 
-**Check schedule publication on systemd.** With the published 2.4.0 agent,
-registration can succeed even when `NoNewPrivileges` prevents `crontab`
-from obtaining its group, or the system-mode sandbox blocks the temporary
-file required for atomic replacement. Keep those protections in place.
-Verify that a harmless test job actually runs before migrating schedules.
+For an optional host label, set `CC_AGENT_NAME` to a unique 1–255 character
+name at enrollment. Start with an ASCII letter or digit and use only
+letters, digits, underscores, dots or hyphens. Set `CC_CAPTURE_OUTPUT=false`
+to omit captured output from managed job reports. These options map to
+`agent_name` and `capture_output` in YAML. Discovery still sends commands.
 
-### Linux installation changes for 2.5.0 (source tree)
+### Managed user mode on systemd
 
-The public installer still defaults to 2.4.0. Use the following options only
-with a matching 2.5.0 binary, installer and gateway. The installer rejects
-these settings when targeting an older binary.
-
-* On a **fresh** host, `--monitor-only` (`--monitor`) sets
-  `execution_mode: monitor`. Registration, health and inventory continue.
-  The agent never installs a schedule and has no publishing socket. It
-  cannot stop jobs left behind by a previous installation. Review those
-  jobs and credentials explicitly before changing an existing host.
-* Set `CC_AGENT_NAME` to an optional unique 1–255 character host label.
-  Start with an ASCII letter or digit and use only letters, digits,
-  underscores, dots or hyphens. Set `CC_CAPTURE_OUTPUT=false` to turn
-  off job output capture on this host. These map to `agent_name` and
-  `capture_output` in YAML. This does not redact commands sent by discovery.
-* On systemd, managed **user mode** requires Debian-style
-  `/usr/bin/crontab` (root:crontab, 2755) and
-  `/var/spool/cron/crontabs` (root:crontab, 1730). The installer checks
-  the layout before enrollment. Other layouts, including setuid-root
-  utilities, and system mode are rejected under systemd. Do not change
-  distro file modes, grant the daemon group membership or enable writes
-  to the whole `/etc/cron.d` directory to work around that check.
+The 2.5.0 installer checks for Debian-style `/usr/bin/crontab`
+(`root:crontab`, 2755) and `/var/spool/cron/crontabs` (`root:crontab`, 1730)
+before enrollment. Other layouts, including setuid-root utilities, are
+rejected for managed user mode. On a fresh host, choose monitor-only mode
+if you need inventory alone. Keep distribution permissions and the systemd
+sandbox intact. Do not add the daemon to the crontab group or grant it
+write access to the whole `/etc/cron.d` directory.
 
 The daemon keeps its private group, `ProtectSystem=strict` and
 `NoNewPrivileges=yes`. Its only persistent writable path is the private
@@ -106,12 +109,36 @@ operators to schedule commands. The helper accepts up to 1,000 five-field
 jobs, 4 KiB per command, 2 MiB per request and 1 MiB per crontab.
 Commands and crontab diagnostics are omitted from helper errors.
 
-Check `systemctl status cc-agent-cron.socket cc-agent` on a managed
+Check `sudo systemctl status cc-agent-cron.socket cc-agent` on a managed
 systemd host. The service runs a read-only check on startup and refuses
-to start if the helper cannot list schedules. With the matching verifier,
-set `CC_AGENT_VERSION=2.5.0` and explicitly allow its restart check.
-Test a real execution after installation and again after reboot. Neither
-the startup check nor the verifier installs a test schedule.
+to start if the helper cannot list schedules. A binary-only update from
+an older service definition does not install these units. Check the
+[systemd setup](https://croncommander.com/docs#managed-user) before
+relying on schedule publication.
+
+### Verify a Linux installation
+
+Use the verifier with an installation created by the Linux installer.
+It requires root, curl and sha256sum. In a private directory, download and
+inspect the script first. **The final command restarts the agent once.**
+Run it between jobs, only when a restart is safe.
+
+```bash
+curl -fsSLo croncommander-verify.sh https://croncommander.com/verify-install.sh
+less croncommander-verify.sh
+sudo bash croncommander-verify.sh --restart
+```
+
+The verifier checks the published digest, binary version, permissions,
+service configuration, boot enablement and recovery after restart. On
+systemd it also checks the user-mode publisher or confirms that monitor
+mode has none. To check a specific version, use `CC_AGENT_VERSION` for the
+verifier. The installer uses a different variable, `CC_VERSION`.
+
+Neither a heartbeat nor the verifier proves that cron executed a job.
+On a managed host, run a harmless test schedule and confirm its exit code
+and timestamp in **Activity**. Repeat after reboot. On a monitor-only host,
+check the last heartbeat and inventory instead.
 
 ### Manual download and verification
 
@@ -119,8 +146,8 @@ For Linux x86-64, the following commands download both files and check
 the binary in the same directory. Stop if any command fails.
 
 ```bash
-release=https://github.com/croncommander/cc-agent/releases/download/v2.4.0
-binary=cc-agent-2-4-0-linux-amd64
+release=https://github.com/croncommander/cc-agent/releases/download/v2.5.0
+binary=cc-agent-2-5-0-linux-amd64
 curl -fsSLO "$release/$binary" &&
   curl -fsSLO "$release/$binary.sha256" &&
   sha256sum -c "$binary.sha256"
@@ -267,17 +294,21 @@ Keep secrets out of command lines. Configure server-side retention separately.
 
 ### Managed cron observations
 
-Version 2.4.0 adds optional, read-only drift checks. They are off by default.
-On an existing Linux system-mode installation, set `drift_enabled: true`
-and restart the service to advertise observation v1 on ordinary polls.
-The gateway must also enable the workspace and issue an unexpired request.
-User mode and other operating systems never advertise it. Discovery remains
-separate. Keep the existing execution mode when upgrading.
+Read-only [crontab drift checks](https://croncommander.com/docs#drift)
+are off by default. They require a workspace explicitly enabled at the
+gateway and a compatible Linux agent already running as root in system
+mode. Set `drift_enabled: true` in that agent's YAML and restart the service
+to advertise observation v1 on normal polls. The gateway must issue an
+unexpired request. Installing or upgrading the agent alone does not enable
+observations. Dedicated user mode, monitor-only mode, macOS and FreeBSD do
+not support these checks. Keep your existing execution mode when upgrading.
 
 The service account must own the private state directory (0700) and state
 file (0600). Before relying on observations, verify normal manifest updates
-on the host. A systemd sandbox that only permits writing the final file
-can block the temporary file and atomic rename in `/etc/cron.d`.
+on the host. Atomic publication needs to create `croncommander.tmp`
+alongside the final file in `/etc/cron.d`. The systemd installer rejects
+system mode because its sandbox prevents that operation. Do not weaken
+the sandbox or switch to root just to enable drift checks.
 
 The agent records expected fingerprints during the next normal deployment
 of a changed manifest. Until then an upgraded agent reports `UNKNOWN`.
@@ -320,8 +351,8 @@ make build
 ```
 
 Produces versioned binaries and adjacent checksum files in `bin/`, e.g.
-`cc-agent-2-4-0-linux-amd64` and
-`cc-agent-2-4-0-linux-amd64.sha256`.
+`cc-agent-2-5-0-linux-amd64` and
+`cc-agent-2-5-0-linux-amd64.sha256`.
 
 For the local Docker Compose agents, build and sync the Linux amd64 artifact:
 
@@ -390,6 +421,6 @@ Apache-2.0 — see [LICENSE](LICENSE)
 Part of the **CronCommander** project — a control plane for cron jobs across your infrastructure.
 
 - Website: https://croncommander.com
-- Documentation: https://croncommander.com/docs.html
-- Pricing: https://croncommander.com/pricing.html
+- Documentation: https://croncommander.com/docs
+- Pricing: https://croncommander.com/pricing
 - GitHub: https://github.com/croncommander
