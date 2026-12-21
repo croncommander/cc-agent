@@ -22,11 +22,12 @@ CronCommander Agent is a lightweight Go binary that connects your servers to the
 
 ## Installation
 
-The [v2.5.0 release](https://github.com/croncommander/cc-agent/releases/tag/v2.5.0)
-includes eight binaries, each with a matching `.sha256` file. The
-[Linux installer](https://croncommander.com/install.sh) and the
-[installation verifier](https://croncommander.com/verify-install.sh)
-both default to 2.5.0. For an existing installation, see
+Download the [latest published release](https://github.com/croncommander/cc-agent/releases/latest)
+for your platform and its matching `.sha256` file. Read the
+[2.5.1 release notes](releases/2.5.1.md) if you manage system schedules
+on Debian. The [Linux installer](https://croncommander.com/install.sh)
+and [installation verifier](https://croncommander.com/verify-install.sh)
+pin their own versions. For an existing installation, see
 [Update an agent](https://croncommander.com/docs#update-agent) before
 replacing files. Preserve the service account, mode, configuration and private state.
 
@@ -88,7 +89,7 @@ to omit captured output from managed job reports. These options map to
 
 ### Managed user mode on systemd
 
-The 2.5.0 installer checks for Debian-style `/usr/bin/crontab`
+The installer checks for Debian-style `/usr/bin/crontab`
 (`root:crontab`, 2755) and `/var/spool/cron/crontabs` (`root:crontab`, 1730)
 before enrollment. Other layouts, including setuid-root utilities, are
 rejected for managed user mode. On a fresh host, choose monitor-only mode
@@ -146,8 +147,8 @@ For Linux x86-64, the following commands download both files and check
 the binary in the same directory. Stop if any command fails.
 
 ```bash
-release=https://github.com/croncommander/cc-agent/releases/download/v2.5.0
-binary=cc-agent-2-5-0-linux-amd64
+release=https://github.com/croncommander/cc-agent/releases/download/v2.5.1
+binary=cc-agent-2-5-1-linux-amd64
 curl -fsSLO "$release/$binary" &&
   curl -fsSLO "$release/$binary.sha256" &&
   sha256sum -c "$binary.sha256"
@@ -217,7 +218,7 @@ CronCommander Agent is designed with security as a first-class concern:
 | Feature | Description |
 |---------|-------------|
 | **User Mode (default)** | Agent runs as `cc-agent-user`, manages its own crontab only |
-| **Monitor Mode (2.5.0)** | No schedule publication or managed execution |
+| **Monitor Mode (2.5.0+)** | No schedule publication or managed execution |
 | **System Mode** | Opt-in root mode for `/etc/cron.d` management |
 | **No-new-privileges** | Uses `PR_SET_NO_NEW_PRIVS` to prevent setuid escalation (Linux 3.5+) |
 | **Minimal environment** | Only PATH, HOME, LANG, and LC_ALL are set |
@@ -265,7 +266,7 @@ drift_enabled: false
 
 Default config location: `/etc/croncommander/config.yaml`
 
-### Fleet enrollment and privacy in 2.5.0
+### Fleet enrollment and privacy in 2.5.0 and later
 
 Every installation has a separate private state file. Keep the 0600 file and
 its 0700 directory across upgrades. Exclude both state and spool from server
@@ -351,8 +352,8 @@ make build
 ```
 
 Produces versioned binaries and adjacent checksum files in `bin/`, e.g.
-`cc-agent-2-5-0-linux-amd64` and
-`cc-agent-2-5-0-linux-amd64.sha256`.
+`cc-agent-2-5-1-linux-amd64` and
+`cc-agent-2-5-1-linux-amd64.sha256`.
 
 For the local Docker Compose agents, build and sync the Linux amd64 artifact:
 
