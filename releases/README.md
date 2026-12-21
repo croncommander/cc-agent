@@ -1,10 +1,10 @@
 # cc-agent — Pre-built Binaries
 
 Download the eight binaries and their checksums from the
-[v2.5.0 release](https://github.com/croncommander/cc-agent/releases/tag/v2.5.0).
-The [latest release](https://github.com/croncommander/cc-agent/releases/latest)
-is the source for published artifacts. This directory also contains historical
-notes and local staging examples.
+[latest published release](https://github.com/croncommander/cc-agent/releases/latest).
+Read the [2.5.1 release notes](2.5.1.md) for the Debian cron reload fix and
+upgrade checks. This directory also contains historical notes and local
+staging examples.
 
 ## Naming Convention
 
@@ -15,17 +15,17 @@ cc-agent-{VERSION}-{OS}-{ARCH}
 ```
 
 Where:
-- **VERSION**: Dashed version number (e.g. `2-5-0` for v2.5.0)
+- **VERSION**: Dashed version number (e.g. `2-5-1` for v2.5.1)
 - **OS**: `linux`, `darwin` (macOS), `freebsd`
 - **ARCH**: `amd64` and `arm64` on all three platforms, plus `386` on Linux and FreeBSD
 
 ## Example
 
 ```
-cc-agent-2-5-0-linux-amd64      # Linux x86_64
-cc-agent-2-5-0-linux-arm64      # Linux ARM64 (Raspberry Pi, AWS Graviton)
-cc-agent-2-5-0-darwin-arm64     # macOS Apple Silicon
-cc-agent-2-5-0-freebsd-amd64    # FreeBSD x86_64
+cc-agent-2-5-1-linux-amd64      # Linux x86_64
+cc-agent-2-5-1-linux-arm64      # Linux ARM64 (Raspberry Pi, AWS Graviton)
+cc-agent-2-5-1-darwin-arm64     # macOS Apple Silicon
+cc-agent-2-5-1-freebsd-amd64    # FreeBSD x86_64
 ```
 
 ## How These Are Built
@@ -39,15 +39,15 @@ The release workflow runs `make clean build` in a fresh checkout. The version is
 ## Usage
 
 For Linux x86-64, download the
-[binary](https://github.com/croncommander/cc-agent/releases/download/v2.5.0/cc-agent-2-5-0-linux-amd64)
-and [checksum](https://github.com/croncommander/cc-agent/releases/download/v2.5.0/cc-agent-2-5-0-linux-amd64.sha256)
+[binary](https://github.com/croncommander/cc-agent/releases/download/v2.5.1/cc-agent-2-5-1-linux-amd64)
+and [checksum](https://github.com/croncommander/cc-agent/releases/download/v2.5.1/cc-agent-2-5-1-linux-amd64.sha256)
 into the same private directory. Verify the digest before running the binary.
-The version check should print `cc-agent version 2.5.0`.
+The version check should print `cc-agent version 2.5.1`.
 
 ```bash
-sha256sum -c cc-agent-2-5-0-linux-amd64.sha256 &&
-  chmod 0755 cc-agent-2-5-0-linux-amd64 &&
-  ./cc-agent-2-5-0-linux-amd64 --version
+sha256sum -c cc-agent-2-5-1-linux-amd64.sha256 &&
+  chmod 0755 cc-agent-2-5-1-linux-amd64 &&
+  ./cc-agent-2-5-1-linux-amd64 --version
 ```
 
 For a new Linux service, follow the [installer steps](../README.md#linux-service-installation)
