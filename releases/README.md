@@ -1,6 +1,10 @@
 # cc-agent — Pre-built Binaries
 
-Download the current binaries and checksums from [GitHub Releases](https://github.com/croncommander/cc-agent/releases/latest). This directory holds local staging examples and historical artifacts.
+Download the eight binaries and their checksums from the
+[v2.5.0 release](https://github.com/croncommander/cc-agent/releases/tag/v2.5.0).
+The [latest release](https://github.com/croncommander/cc-agent/releases/latest)
+is the source for published artifacts. This directory also contains historical
+notes and local staging examples.
 
 ## Naming Convention
 
@@ -11,17 +15,17 @@ cc-agent-{VERSION}-{OS}-{ARCH}
 ```
 
 Where:
-- **VERSION**: Dashed version number (e.g. `2-4-0` for v2.4.0)
+- **VERSION**: Dashed version number (e.g. `2-5-0` for v2.5.0)
 - **OS**: `linux`, `darwin` (macOS), `freebsd`
-- **ARCH**: `amd64`, `arm64`, `386`
+- **ARCH**: `amd64` and `arm64` on all three platforms, plus `386` on Linux and FreeBSD
 
 ## Example
 
 ```
-cc-agent-2-4-0-linux-amd64      # Linux x86_64
-cc-agent-2-4-0-linux-arm64      # Linux ARM64 (Raspberry Pi, AWS Graviton)
-cc-agent-2-4-0-darwin-arm64     # macOS Apple Silicon
-cc-agent-2-4-0-freebsd-amd64    # FreeBSD x86_64
+cc-agent-2-5-0-linux-amd64      # Linux x86_64
+cc-agent-2-5-0-linux-arm64      # Linux ARM64 (Raspberry Pi, AWS Graviton)
+cc-agent-2-5-0-darwin-arm64     # macOS Apple Silicon
+cc-agent-2-5-0-freebsd-amd64    # FreeBSD x86_64
 ```
 
 ## How These Are Built
@@ -34,18 +38,27 @@ The release workflow runs `make clean build` in a fresh checkout. The version is
 
 ## Usage
 
-Download the appropriate binary for your platform, make it executable, and run:
+For Linux x86-64, download the
+[binary](https://github.com/croncommander/cc-agent/releases/download/v2.5.0/cc-agent-2-5-0-linux-amd64)
+and [checksum](https://github.com/croncommander/cc-agent/releases/download/v2.5.0/cc-agent-2-5-0-linux-amd64.sha256)
+into the same private directory. Verify the digest before running the binary.
+The version check should print `cc-agent version 2.5.0`.
 
 ```bash
-sha256sum -c cc-agent-2-4-0-linux-amd64.sha256
-chmod +x cc-agent-2-4-0-linux-amd64
-sudo cp cc-agent-2-4-0-linux-amd64 /usr/local/bin/cc-agent
-cc-agent --version
+sha256sum -c cc-agent-2-5-0-linux-amd64.sha256 &&
+  chmod 0755 cc-agent-2-5-0-linux-amd64 &&
+  ./cc-agent-2-5-0-linux-amd64 --version
 ```
 
-For the Linux service, follow the [reviewed installer steps](../README.md#linux-service-installation).
-The [agent downloads](https://croncommander.com/#agent-downloads) include both files for each supported target.
-macOS and FreeBSD require [manual setup](https://croncommander.com/docs#manual-installation).
+For a new Linux service, follow the [installer steps](../README.md#linux-service-installation)
+and [verify the installation](../README.md#verify-a-linux-installation).
+The verifier requires permission to restart the service. When
+[upgrading an existing agent](https://croncommander.com/docs#update-agent),
+review the [systemd publisher requirements](../README.md#managed-user-mode-on-systemd)
+before replacing a binary. A binary alone does not install service units.
+The [agent downloads](https://croncommander.com/#agent-downloads) include
+both files for each target. macOS and FreeBSD require
+[manual setup](https://croncommander.com/docs#manual-installation).
 
 ## Versioning
 
