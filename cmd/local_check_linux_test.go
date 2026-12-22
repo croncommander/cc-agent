@@ -101,8 +101,8 @@ func TestLocalScheduleUserPublisherReadOnlyAndBounded(t *testing.T) {
 		calls++
 		return content, nil
 	}
-	if d.driftCapable() {
-		t.Fatal("v1 must never advertise user mode")
+	if d.observationProtocol() != 0 {
+		t.Fatal("the local check must never enable gateway reports")
 	}
 	now := time.Now()
 	d.observeLocalSchedule(now, "", userCronSocket, list)

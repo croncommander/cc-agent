@@ -390,13 +390,20 @@ optional gateway observation protocol below.
 ### Managed cron observations
 
 Read-only [crontab drift checks](https://croncommander.com/docs#drift)
-are off by default. They require a workspace explicitly enabled at the
-gateway and a compatible Linux agent already running as root in system
-mode. Set `drift_enabled: true` in that agent's YAML and restart the service
-to advertise observation v1 on normal polls. The gateway must issue an
-unexpired request. Installing or upgrading the agent alone does not enable
-observations. Dedicated user mode, monitor-only mode, macOS and FreeBSD do
-not support these checks. Keep your existing execution mode when upgrading.
+are off by default. Keep your existing execution mode. Restart after
+opting in and wait for an unexpired challenge on an ordinary poll.
+
+- **Linux system mode** uses `drift_enabled: true` for v1. Only use this
+  on an existing compatible root installation with an approved workspace.
+- **Dedicated Linux user mode** can use `user_drift_enabled: true` in this
+  source version for v2. This requires the standard systemd publisher,
+  a matching gateway and explicit approval of the workspace for v2 as
+  well as v1. Do not add this setting to 2.5.1 or earlier. Local-only
+  checks are independent. Shared accounts, monitor-only installations,
+  macOS and FreeBSD cannot participate.
+
+Installing a binary, enabling local checks or enabling v1 never opts
+a dedicated user into remote observations.
 
 The service account must own the private state directory (0700) and state
 file (0600). Before relying on observations, verify normal manifest updates
@@ -408,7 +415,8 @@ the sandbox or switch to root just to enable drift checks.
 The agent records expected fingerprints during the next normal deployment
 of a changed manifest. Until then an upgraded agent reports `UNKNOWN`.
 It never forces a rewrite to initialize a baseline. Each requested check
-reads only `/etc/cron.d/croncommander` and sends keyed fingerprints for known
+reads only the dedicated crontab through the verified socket (v2) or
+`/etc/cron.d/croncommander` (v1). It sends keyed fingerprints for known
 managed entries and a count of unexpected wrappers. The local key stays in
 the private agent state. Unreadable, ambiguous or oversized data produces
 `UNKNOWN`. Limits are 1 MiB per file, 8 KiB per line, 1,000 definitions and
@@ -417,7 +425,7 @@ with the same observation ID during its short validity window.
 
 Observation does not check environment directives, the cron daemon or other
 files and never repairs edits. Ordinary changed manifests still replace
-the dedicated system file. Use that file exclusively for managed jobs.
+the dedicated schedule. Reserve it exclusively for managed jobs.
 
 ## Building
 

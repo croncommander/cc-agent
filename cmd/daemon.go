@@ -92,6 +92,7 @@ type Config struct {
 	ExecutionMode     string          `yaml:"execution_mode"`
 	DiscoveryInterval string          `yaml:"discovery_interval"`
 	DriftEnabled      bool            `yaml:"drift_enabled"`
+	UserDriftEnabled  bool            `yaml:"user_drift_enabled"`
 	LocalCheck        bool            `yaml:"local_schedule_check"`
 	StateFile         string          `yaml:"state_file"`
 	SpoolDir          string          `yaml:"spool_dir"`
@@ -115,31 +116,32 @@ type agentState struct {
 }
 
 type daemon struct {
-	updates        noticeTracker
-	timeZone       string
-	apiKey         string
-	serverURL      string
-	hostname       string
-	osType         string
-	executionMode  string
-	isRoot         bool
-	stateFile      string
-	spoolDir       string
-	spoolPolicy    spoolPolicy
-	state          agentState
-	httpClient     *http.Client
-	pollInterval   time.Duration
-	pollJitter     time.Duration
-	discoveryEvery time.Duration
-	driftEnabled   bool
-	localCheck     bool
-	lastCheck      time.Time
-	lastResult     string
-	stop           chan struct{}
-	wake           chan struct{}
-	stopOnce       sync.Once
-	listenerMu     sync.Mutex
-	listener       net.Listener
+	updates          noticeTracker
+	timeZone         string
+	apiKey           string
+	serverURL        string
+	hostname         string
+	osType           string
+	executionMode    string
+	isRoot           bool
+	stateFile        string
+	spoolDir         string
+	spoolPolicy      spoolPolicy
+	state            agentState
+	httpClient       *http.Client
+	pollInterval     time.Duration
+	pollJitter       time.Duration
+	discoveryEvery   time.Duration
+	driftEnabled     bool
+	userDriftEnabled bool
+	localCheck       bool
+	lastCheck        time.Time
+	lastResult       string
+	stop             chan struct{}
+	wake             chan struct{}
+	stopOnce         sync.Once
+	listenerMu       sync.Mutex
+	listener         net.Listener
 }
 
 func runDaemon(cmd *cobra.Command, args []string) {
@@ -207,25 +209,26 @@ func runDaemon(cmd *cobra.Command, args []string) {
 	}
 
 	d := &daemon{
-		updates:        noticeConfig(config, normalizedURL),
-		apiKey:         apiKey,
-		serverURL:      normalizedURL,
-		hostname:       hostname,
-		timeZone:       hostTimeZone("/etc/localtime", "/etc/timezone"),
-		osType:         getOsInfo(),
-		executionMode:  executionMode,
-		isRoot:         isRoot,
-		stateFile:      stateFile,
-		spoolDir:       spoolDir,
-		spoolPolicy:    policy,
-		httpClient:     newHTTPClient(),
-		pollInterval:   defaultPoll,
-		pollJitter:     defaultPollJitter,
-		discoveryEvery: discoveryEvery,
-		driftEnabled:   config != nil && config.DriftEnabled,
-		localCheck:     config != nil && config.LocalCheck,
-		stop:           make(chan struct{}),
-		wake:           make(chan struct{}, 1),
+		updates:          noticeConfig(config, normalizedURL),
+		apiKey:           apiKey,
+		serverURL:        normalizedURL,
+		hostname:         hostname,
+		timeZone:         hostTimeZone("/etc/localtime", "/etc/timezone"),
+		osType:           getOsInfo(),
+		executionMode:    executionMode,
+		isRoot:           isRoot,
+		stateFile:        stateFile,
+		spoolDir:         spoolDir,
+		spoolPolicy:      policy,
+		httpClient:       newHTTPClient(),
+		pollInterval:     defaultPoll,
+		pollJitter:       defaultPollJitter,
+		discoveryEvery:   discoveryEvery,
+		driftEnabled:     config != nil && config.DriftEnabled,
+		userDriftEnabled: config != nil && config.UserDriftEnabled,
+		localCheck:       config != nil && config.LocalCheck,
+		stop:             make(chan struct{}),
+		wake:             make(chan struct{}, 1),
 	}
 
 	if err := d.loadState(); err != nil {
@@ -459,9 +462,7 @@ func (d *daemon) pollWithSystemFile(systemFile string) error {
 	if d.updates.enabled() {
 		request.UpdateVersion = 1
 	}
-	if d.driftCapable() {
-		request.DriftVersion = driftVersion
-	}
+	request.DriftVersion = d.observationProtocol()
 	var response protocol.PollResponse
 	path := fmt.Sprintf("/api/v2/agents/%s/poll", url.PathEscape(d.state.AgentID))
 	err := d.postJSON(path, d.authorizationHeaders(), request, &response)
@@ -511,9 +512,13 @@ func (d *daemon) syncCron(systemFile string, manifest protocol.PollResponse) err
 		return err
 	}
 	d.state.LocalSchedule = nil
-	if d.localCheck && localMode(d, os.Getenv("CC_USER_CRON_SOCKET")) == "user" {
+	if (d.localCheck || d.userDriftEnabled) && localMode(d, os.Getenv("CC_USER_CRON_SOCKET")) == "user" {
+		// Only a successful publication through the dedicated publisher establishes a reference.
 		content := generateCronContentWithPolicy(manifest.Jobs, false, d.spoolDir, d.spoolPolicy)
 		d.rememberSchedule(manifest.ManifestVersion, content)
+		if d.observationProtocol() == userDriftVersion {
+			d.state.DriftBaseline = newDriftBaseline(d.state.AgentID, manifest, content, "user")
+		}
 	}
 	return nil
 }
@@ -522,7 +527,7 @@ func (d *daemon) syncSystemCron(systemFile string, manifest protocol.PollRespons
 	content := generateCronContentWithPolicy(manifest.Jobs, true, d.spoolDir, d.spoolPolicy)
 	var baseline *driftBaseline
 	if d.driftCapable() {
-		baseline = newDriftBaseline(d.state.AgentID, manifest, content)
+		baseline = newDriftBaseline(d.state.AgentID, manifest, content, "system")
 	}
 	// Debian cron compares whole seconds. It only looks for new files when
 	// the directory mtime changes, and can reuse a known file if its mtime

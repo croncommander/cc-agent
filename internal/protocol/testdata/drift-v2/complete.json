@@ -1,0 +1,15 @@
+{
+  "version": 2,
+  "manifestVersion": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "observedAt": "2026-12-19T10:00:04Z",
+  "mode": "user",
+  "result": "COMPLETE",
+  "unexpectedCount": 0,
+  "entries": [
+    {
+      "jobId": "22222222-2222-4222-8222-222222222222",
+      "expected": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "observed": []
+    }
+  ]
+}
