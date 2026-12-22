@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -117,7 +118,24 @@ func (d *daemon) observeLocalSchedule(now time.Time, path, socket string, list c
 	}
 }
 
+// Service mode records only fixed messages. A detected difference means the
+// check completed, whereas a missing reference or failed read still fails.
+func printLocalResult(out io.Writer, result string, logChange bool) error {
+	if logChange && result != localMatch && result != localChanged {
+		if result == localUnprepared || result == localInactive {
+			return errors.New(result)
+		}
+		return errors.New(localUnknown)
+	}
+	if result != localMatch && !logChange {
+		return errors.New(result)
+	}
+	_, err := fmt.Fprintln(out, result)
+	return err
+}
+
 func init() {
+	var logChange bool
 	var path string
 	var pair scheduleReview
 	check := &cobra.Command{
@@ -125,6 +143,9 @@ func init() {
 		Args: cobra.NoArgs, SilenceUsage: true, SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var review *scheduleReview
+			if logChange && (cmd.Flags().Changed("job-id") || cmd.Flags().Changed("expected") || cmd.Flags().Changed("config")) {
+				return errors.New("Service checks use the standard configuration without job details.")
+			}
 			if cmd.Flags().Changed("job-id") || cmd.Flags().Changed("expected") {
 				if !pair.valid() {
 					return errors.New(badReviewArgs)
@@ -156,13 +177,10 @@ func init() {
 				return errors.New(localUnprepared)
 			}
 			result := d.inspectLocalSchedule(cronFilePath, sock, listUserCron, review)
-			if result != localMatch {
-				return errors.New(result)
-			}
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), result)
-			return err
+			return printLocalResult(cmd.OutOrStdout(), result, logChange)
 		},
 	}
+	check.Flags().BoolVar(&logChange, "log-change", false, "Report a detected difference to the service log without job details")
 	check.Flags().StringVarP(&path, "config", "c", "/etc/croncommander/config.yaml", "Path to config file")
 	check.Flags().StringVar(&pair.jobID, "job-id", "", "Job to compare against --expected in memory")
 	check.Flags().StringVar(&pair.expected, "expected", "", "Last published numeric five-field schedule for --job-id")

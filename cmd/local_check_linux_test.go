@@ -134,3 +134,56 @@ func TestLocalScheduleUserPublisherReadOnlyAndBounded(t *testing.T) {
 		t.Fatal("retained stale reference")
 	}
 }
+
+func TestLogChangeRequiresSuccessfulComparisonAndRedactsReview(t *testing.T) {
+	for _, tc := range []struct {
+		result    string
+		logChange bool
+		pass      bool
+	}{
+		{localMatch, true, true}, {localChanged, true, true}, {localMatch, false, true},
+		{localChanged, false, false}, {localUnknown, true, false}, {localUnprepared, true, false},
+		{localInactive, true, false}, {"sensitive example", true, false},
+	} {
+		var out bytes.Buffer
+		err := printLocalResult(&out, tc.result, tc.logChange)
+		if (err == nil) != tc.pass {
+			t.Fatalf("unexpected result for %q", tc.result)
+		}
+		if tc.pass && out.String() != tc.result+"\n" {
+			t.Fatal("missing comparison")
+		}
+		if !tc.pass && (out.Len() != 0 || strings.Contains(err.Error(), "sensitive")) {
+			t.Fatal("unsafe diagnostic")
+		}
+	}
+}
+
+func TestPathUnitObservesDedicatedFileWithoutNewDaemonPrivileges(t *testing.T) {
+	for _, tc := range []struct {
+		file  string
+		lines []string
+	}{
+		{"path", []string{"PathChanged=/var/spool/cron/crontabs/cc-agent-user", "TriggerLimitBurst=12", "Unit=cc-agent-schedule.service"}},
+		{"service", []string{"Requires=cc-agent-cron.socket", "User=cc-agent-user", "Group=cc-agent-user",
+			"ExecStart=/usr/local/bin/cc-agent check-schedule --log-change", "CapabilityBoundingSet=", "PrivateNetwork=yes",
+			"RestrictAddressFamilies=AF_UNIX", "NoNewPrivileges=yes", "ProtectSystem=strict", "StandardOutput=journal",
+			"InaccessiblePaths=-/var/spool/cron -/var/lib/croncommander/spool"}},
+	} {
+		raw, err := os.ReadFile("../packaging/systemd/cc-agent-schedule." + tc.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(raw)
+		for _, line := range tc.lines {
+			if !strings.Contains(text, "\n"+line+"\n") {
+				t.Fatalf("unit missing %s", line)
+			}
+		}
+		for _, bad := range []string{"ReadWritePaths=", "User=root", "Group=crontab", "StandardOutput=tty", "TTYPath=", "SupplementaryGroups=", "--expected", "--job-id"} {
+			if strings.Contains(text, bad) {
+				t.Fatalf("unit has %s", bad)
+			}
+		}
+	}
+}

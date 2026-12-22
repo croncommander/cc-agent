@@ -1,0 +1,14 @@
+[Unit]
+Description=Watch the dedicated CronCommander crontab for local changes
+ConditionPathExists=/etc/croncommander/config.yaml
+ConditionPathIsDirectory=/var/spool/cron/crontabs
+ConditionPathExists=/etc/systemd/system/cc-agent-cron.socket
+
+[Path]
+PathChanged=/var/spool/cron/crontabs/cc-agent-user
+Unit=cc-agent-schedule.service
+TriggerLimitIntervalSec=60s
+TriggerLimitBurst=12
+
+[Install]
+WantedBy=multi-user.target

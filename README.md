@@ -435,6 +435,45 @@ schedule. The checker cannot attribute a change, prove a job ran, repair
 the file, or write to other terminal sessions. It is independent of the
 optional gateway observation protocol below.
 
+#### See a local edit while you work
+
+On the standard Debian systemd installation, the optional
+[watch unit](packaging/systemd/cc-agent-schedule.path) starts a separate
+[read-only comparison](packaging/systemd/cc-agent-schedule.service) after
+a change to the dedicated user's crontab. This works independently of the
+gateway. It requires the updated binary with `check-schedule --log-change`,
+the standard publisher socket, the standard config file and a working
+local check. It is not part of the 2.5.1 installer.
+
+First confirm that the manual check above succeeds. Use the reviewed units
+that match the installed release, from its source directory. Verify
+that the crontab is at `/var/spool/cron/crontabs/cc-agent-user` and that the
+distribution supports the unit settings. Do not enable this on shared
+accounts, other spool layouts or inventory-only hosts.
+
+```sh
+sudo install -o root -g root -m 0644 packaging/systemd/cc-agent-schedule.path /etc/systemd/system/
+sudo install -o root -g root -m 0644 packaging/systemd/cc-agent-schedule.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now cc-agent-schedule.path
+sudo journalctl -fu cc-agent-schedule.service -o cat
+```
+
+The last command follows the local service log in your SSH terminal.
+Close it with Ctrl+C. A detected difference is a completed inspection.
+Missing references and failed reads report errors. The service runs as
+the dedicated user with no network connectivity outside its local socket.
+A short delay lets the publisher finish saving its reference. Checks can
+coalesce. After a burst, check the path unit status and investigate any
+rate-limit failure before restarting it. The daemon keeps its periodic
+comparison. To disable the extra watcher, run
+`sudo systemctl disable --now cc-agent-schedule.path`.
+
+These checks compare what is on disk at inspection time. They cannot catch
+every fleeting edit or stop cron from executing changed content. Review
+unexpected edits in Jobs. They never restore files, change credentials,
+send a ping, or write to another person's terminal.
+
 ### Managed cron observations
 
 Read-only [crontab drift checks](https://croncommander.com/docs#drift)
