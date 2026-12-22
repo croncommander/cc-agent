@@ -23,7 +23,8 @@ CronCommander Agent is a lightweight Go binary that connects your servers to the
 ## Installation
 
 Download the [latest published release](https://github.com/croncommander/cc-agent/releases/latest)
-for your platform and its matching `.sha256` file. Read the
+for your platform, its matching `.sha256` file and `provenance.json`.
+[Verify the signed release](releases/2.6.0.md#verify-the-download) before running it. Read the
 [2.5.1 release notes](releases/2.5.1.md) if you manage system schedules
 on Debian. The [Linux installer](https://croncommander.com/install.sh)
 and [installation verifier](https://croncommander.com/verify-install.sh)
@@ -144,7 +145,7 @@ check the last heartbeat and inventory instead.
 ### Signed manual upgrades on Linux
 
 Only builds listing `--upgrade` in `cc-agent --help` support this command.
-The published 2.5.1 binary and earlier builds require a manual installation.
+The 2.5.1 binary and earlier builds require a manual installation.
 Do not enable unattended upgrades. Run the following in a maintenance window
 only after reviewing the target release notes and backing up the current
 binary. Use the existing [manual instructions](https://croncommander.com/docs#update-agent)
@@ -235,15 +236,21 @@ restart already in progress finish and verify the service and its heartbeat.
 
 ### Manual download and verification
 
-For Linux x86-64, the following commands download both files and check
-the binary in the same directory. Stop if any command fails.
+For Linux x86-64, download all three files in a private directory. Verify
+the checksum and the signed build using a current GitHub CLI. Stop if any command fails.
 
 ```bash
-release=https://github.com/croncommander/cc-agent/releases/download/v2.5.1
-binary=cc-agent-2-5-1-linux-amd64
+release=https://github.com/croncommander/cc-agent/releases/download/v2.6.0
+binary=cc-agent-2-6-0-linux-amd64
 curl -fsSLO "$release/$binary" &&
   curl -fsSLO "$release/$binary.sha256" &&
-  sha256sum -c "$binary.sha256"
+  curl -fsSLO "$release/provenance.json" &&
+  sha256sum -c "$binary.sha256" &&
+  gh attestation verify "$binary" --bundle provenance.json \
+    --repo croncommander/cc-agent --hostname github.com \
+    --signer-workflow croncommander/cc-agent/.github/workflows/release.yml \
+    --source-ref refs/tags/v2.6.0 --deny-self-hosted-runners \
+    --predicate-type https://slsa.dev/provenance/v1
 ```
 
 If you build from source with `make build`, the binaries and checksums
@@ -443,7 +450,7 @@ On the standard Debian systemd installation, the optional
 a change to the dedicated user's crontab. This works independently of the
 gateway. It requires the updated binary with `check-schedule --log-change`,
 the standard publisher socket, the standard config file and a working
-local check. It is not part of the 2.5.1 installer.
+local check. The standard installer leaves the watcher disabled.
 
 First confirm that the manual check above succeeds. Use the reviewed units
 that match the installed release, from its source directory. Verify
@@ -541,8 +548,8 @@ make build
 ```
 
 Produces versioned binaries and adjacent checksum files in `bin/`, e.g.
-`cc-agent-2-5-1-linux-amd64` and
-`cc-agent-2-5-1-linux-amd64.sha256`.
+`cc-agent-2-6-0-linux-amd64` and
+`cc-agent-2-6-0-linux-amd64.sha256`.
 
 For the local Docker Compose agents, build and sync the Linux amd64 artifact:
 
