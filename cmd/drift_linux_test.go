@@ -67,7 +67,7 @@ func readFixture(t *testing.T, path string) []byte {
 func TestDriftObservedWrappers(t *testing.T) {
 	d, path, poll := driftFixture(t)
 	original := string(readFixture(t, path))
-	line := strings.SplitAfter(original, "\n")[5]
+	line := strings.SplitAfter(strings.SplitN(original, "\n\n", 2)[1], "\n")[0]
 	other := "44444444-4444-4444-8444-444444444444"
 	for _, tc := range []struct {
 		name, content, reason string

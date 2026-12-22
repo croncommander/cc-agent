@@ -293,6 +293,39 @@ wrappers may still write fallback files while disconnected. Exit code,
 duration, identity, command and discovery inventory still reach the service.
 Keep secrets out of command lines. Configure server-side retention separately.
 
+### Check a schedule locally on Linux
+
+This option is available in builds that list `check-schedule` in
+`cc-agent --help`. Older versions reject unknown YAML keys. Leave it off
+until both the daemon and, where used, the dedicated publisher have been
+updated. Remove the key before rolling back to an older binary.
+
+On a systemd **managed user** installation or an existing Linux **system**
+installation, set `local_schedule_check: true` in the agent YAML and restart
+the service. The next normal publication stores a keyed digest of the
+rendered crontab in private state. Turning on the check will never rewrite a
+schedule or treat an existing file as approved. Monitor-only agents do not
+publish or compare schedules. No additional privileges are needed.
+
+The daemon checks after ordinary polling cycles, at most once per minute
+between publications. It logs changes in status to its service log without
+commands, output or keys. It checks all rendered bytes, including comments
+and environment lines. A difference needs review and need not be malicious.
+No extra gateway requests are sent. To check now from an SSH session, use
+the same identity as the agent. On the dedicated systemd installation, run
+
+```sh
+sudo -u cc-agent-user /usr/local/bin/cc-agent check-schedule
+```
+
+A matching result exits successfully. A difference, missing reference,
+unsafe file or unavailable publisher exits nonzero. Read the message to
+distinguish them. If a change was intentional, review the job in the
+[console](https://console.croncommander.com/) before publishing a new
+schedule. The checker cannot attribute a change, prove a job ran, repair
+the file, or write to other terminal sessions. It is independent of the
+optional gateway observation protocol below.
+
 ### Managed cron observations
 
 Read-only [crontab drift checks](https://croncommander.com/docs#drift)
