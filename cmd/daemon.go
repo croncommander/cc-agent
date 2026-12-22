@@ -83,21 +83,22 @@ func getSocketPathWithBase(baseDir string) string {
 }
 
 type Config struct {
-	Version           string `yaml:"version"`
-	AgentName         string `yaml:"agent_name"`
-	CaptureOutput     *bool  `yaml:"capture_output"`
-	ApiKey            string `yaml:"api_key"`
-	ServerURL         string `yaml:"server_url"`
-	ExecutionMode     string `yaml:"execution_mode"`
-	DiscoveryInterval string `yaml:"discovery_interval"`
-	DriftEnabled      bool   `yaml:"drift_enabled"`
-	LocalCheck        bool   `yaml:"local_schedule_check"`
-	StateFile         string `yaml:"state_file"`
-	SpoolDir          string `yaml:"spool_dir"`
-	SpoolMaxBytes     int64  `yaml:"spool_max_bytes"`
-	SpoolMaxRecords   int    `yaml:"spool_max_records"`
-	SpoolRetention    string `yaml:"spool_retention"`
-	AllowInsecureHTTP bool   `yaml:"allow_insecure_http"`
+	UpdateNotices     *NoticeSettings `yaml:"update_notices"`
+	Version           string          `yaml:"version"`
+	AgentName         string          `yaml:"agent_name"`
+	CaptureOutput     *bool           `yaml:"capture_output"`
+	ApiKey            string          `yaml:"api_key"`
+	ServerURL         string          `yaml:"server_url"`
+	ExecutionMode     string          `yaml:"execution_mode"`
+	DiscoveryInterval string          `yaml:"discovery_interval"`
+	DriftEnabled      bool            `yaml:"drift_enabled"`
+	LocalCheck        bool            `yaml:"local_schedule_check"`
+	StateFile         string          `yaml:"state_file"`
+	SpoolDir          string          `yaml:"spool_dir"`
+	SpoolMaxBytes     int64           `yaml:"spool_max_bytes"`
+	SpoolMaxRecords   int             `yaml:"spool_max_records"`
+	SpoolRetention    string          `yaml:"spool_retention"`
+	AllowInsecureHTTP bool            `yaml:"allow_insecure_http"`
 }
 
 type agentState struct {
@@ -114,6 +115,7 @@ type agentState struct {
 }
 
 type daemon struct {
+	updates        noticeTracker
 	timeZone       string
 	apiKey         string
 	serverURL      string
@@ -205,6 +207,7 @@ func runDaemon(cmd *cobra.Command, args []string) {
 	}
 
 	d := &daemon{
+		updates:        noticeConfig(config, normalizedURL),
 		apiKey:         apiKey,
 		serverURL:      normalizedURL,
 		hostname:       hostname,
@@ -453,6 +456,9 @@ func (d *daemon) pollWithSystemFile(systemFile string) error {
 	} else if d.state.SuppressOutput != d.spoolPolicy.suppressOutput {
 		request.ManifestVersion = ""
 	}
+	if d.updates.enabled() {
+		request.UpdateVersion = 1
+	}
 	if d.driftCapable() {
 		request.DriftVersion = driftVersion
 	}
@@ -461,6 +467,10 @@ func (d *daemon) pollWithSystemFile(systemFile string) error {
 	err := d.postJSON(path, d.authorizationHeaders(), request, &response)
 	if err != nil {
 		return fmt.Errorf("poll failed: %w", err)
+	}
+	// A notice can write a log line only. It never authorizes or invokes an installation.
+	if message := d.updates.observe(response.Update, version, time.Now()); message != "" {
+		log.Print(message)
 	}
 	// Even a legacy gateway returning a changed manifest cannot enable writes.
 	if d.executionMode == "monitor" {

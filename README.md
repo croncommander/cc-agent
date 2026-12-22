@@ -178,6 +178,30 @@ If an interrupted update leaves `/usr/local/bin/cc-agent.previous`, check
 the version, service and logs before proceeding. A new upgrade refuses to
 overwrite that recovery copy.
 
+### Optional staged update notices
+
+A Linux build that supports the new update notice extension can log a
+release advisory during a daily UTC window. The gateway must have an active
+campaign. Keep this section out of 2.5.1 and earlier configuration files.
+They reject unknown keys. Remove it before reverting to those versions.
+
+```yaml
+update_notices:
+  channel: patch
+  start_utc: "23:30"
+  minutes: 90
+```
+
+This example accepts newer patches in the installed minor line between
+23:30 and 01:00 UTC. Use `stable` for newer stable versions in the same
+major line. Minutes range from 15 to 1,440. Omit the section to opt out.
+The gateway sends only version data on the existing authenticated poll.
+An absent, invalid or expired advisory has no effect on schedules or
+heartbeats. The agent reports an eligible version once per process, with
+at least one hour between different notices. Manual installation remains
+required. It never uses the notice to download software, change a job,
+restart the daemon or register a new machine.
+
 ### Manual download and verification
 
 For Linux x86-64, the following commands download both files and check

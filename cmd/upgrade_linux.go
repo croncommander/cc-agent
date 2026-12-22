@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -48,20 +47,6 @@ func init() {
 		cmd.SilenceErrors = true
 		return manualUpgrade(cmd.OutOrStdout(), target)
 	}
-}
-
-var stablePattern = regexp.MustCompile(`^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$`)
-
-func versionParts(v string) []int {
-	matches := stablePattern.FindStringSubmatch(v)
-	if matches == nil {
-		return nil
-	}
-	numbers := make([]int, 3)
-	for i, n := range matches[1:] {
-		numbers[i], _ = strconv.Atoi(n)
-	}
-	return numbers
 }
 
 func releaseAsset(current, target string) (string, error) {
