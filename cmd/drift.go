@@ -22,6 +22,7 @@ import (
 
 const (
 	driftVersion     = 1
+	userDriftVersion = 2
 	maxDriftEntries  = 1000
 	maxDriftLifetime = 6 * time.Minute // Five-minute challenge plus one minute of clock skew.
 )
@@ -58,9 +59,30 @@ func (d *daemon) driftCapable() bool {
 	return d.driftEnabled && runtime.GOOS == "linux" && d.executionMode == "system" && d.isRoot
 }
 
-func entryFingerprint(key []byte, jobID string, line []byte) string {
+func (d *daemon) observationProtocol() int {
+	if d.driftCapable() {
+		return driftVersion
+	}
+	if d.userDriftEnabled && localMode(d, os.Getenv("CC_USER_CRON_SOCKET")) == "user" {
+		return userDriftVersion
+	}
+	return 0
+}
+
+func driftRenderer(mode string) int {
+	if mode == "user" {
+		return userDriftVersion
+	}
+	return driftVersion
+}
+
+func fingerprintFor(mode string, key []byte, jobID string, line []byte) string {
 	mac := hmac.New(sha256.New, key)
-	mac.Write([]byte("cc-entry-v1\x00" + jobID + "\x00"))
+	prefix := "cc-entry-v1"
+	if mode == "user" {
+		prefix = "cc-user-entry-v2"
+	}
+	mac.Write([]byte(prefix + "\x00" + jobID + "\x00"))
 	mac.Write(line)
 	return hex.EncodeToString(mac.Sum(nil))
 }
@@ -76,10 +98,10 @@ func (b driftBaseline) checksum() []byte {
 
 // The input is the renderer's output immediately before a normal installation.
 // It must never come from the file being observed.
-func newDriftBaseline(agentID string, manifest protocol.PollResponse, rendered []byte) *driftBaseline {
+func newDriftBaseline(agentID string, manifest protocol.PollResponse, rendered []byte, mode string) *driftBaseline {
 	b := &driftBaseline{
-		AgentID: agentID, Manifest: manifest.ManifestVersion, Mode: "system",
-		UID: os.Geteuid(), Renderer: driftVersion, Key: make([]byte, 32),
+		AgentID: agentID, Manifest: manifest.ManifestVersion, Mode: mode,
+		UID: os.Geteuid(), Renderer: driftRenderer(mode), Key: make([]byte, 32),
 		Expected: make(map[string]string),
 	}
 	if _, err := rand.Read(b.Key); err != nil {
@@ -88,8 +110,8 @@ func newDriftBaseline(agentID string, manifest protocol.PollResponse, rendered [
 	if len(manifest.Jobs) > maxDriftEntries {
 		b.Reason = "LIMIT"
 	} else {
-		b.Reason = walkManagedEntries(rendered, func(id string, line []byte) {
-			b.Expected[id] = entryFingerprint(b.Key, id, line)
+		b.Reason = walkManagedEntries(mode, rendered, func(id string, line []byte) {
+			b.Expected[id] = fingerprintFor(b.Mode, b.Key, id, line)
 		})
 		if b.Reason == "" {
 			if len(b.Expected) != len(manifest.Jobs) {
@@ -107,10 +129,18 @@ func newDriftBaseline(agentID string, manifest protocol.PollResponse, rendered [
 }
 
 // Recognize the wrapper at the command position after five cron fields and
-// the system user. Never search arbitrary command text for a job ID.
+// the system username in v1. The dedicated user format omits the username.
+// Never search arbitrary command text for a job ID.
 var managedWrapper = regexp.MustCompile("^[ \\t]*(?:[^ \\t]+[ \\t]+){6}/[^ \\t]+[ \\t]+exec[ \\t]+--job-id[ \\t]+'([0-9a-f-]{36})'(?:[ \\t]|$)")
+var userManagedWrapper = regexp.MustCompile("^[ \\t]*(?:[^ \\t]+[ \\t]+){5}/[^ \\t]+[ \\t]+exec[ \\t]+--job-id[ \\t]+'([0-9a-f-]{36})'(?:[ \\t]|$)")
 
-func walkManagedEntries(content []byte, visit func(string, []byte)) string {
+func walkManagedEntries(mode string, content []byte, visit func(string, []byte)) string {
+	wrapper := managedWrapper
+	if mode == "user" {
+		wrapper = userManagedWrapper
+	} else if mode != "system" {
+		return "AMBIGUOUS"
+	}
 	if len(content) > maxCronFileSize {
 		return "LIMIT"
 	}
@@ -129,7 +159,7 @@ func walkManagedEntries(content []byte, visit func(string, []byte)) string {
 		if len(trimmed) == 0 || trimmed[0] == '#' || environmentPattern.Match(trimmed) {
 			continue
 		}
-		match := managedWrapper.FindSubmatch(line)
+		match := wrapper.FindSubmatch(line)
 		if match == nil || !validEventID(string(match[1])) {
 			// This file is dedicated to CronCommander. An unrecognized job
 			// could be a damaged wrapper. Never report a match for it.
@@ -145,8 +175,12 @@ func walkManagedEntries(content []byte, visit func(string, []byte)) string {
 }
 
 func (d *daemon) driftReport(path, manifest string, applyFailed bool, now time.Time) protocol.DriftReport {
+	return d.readDrift(path, manifest, applyFailed, now, listUserCron)
+}
+
+func (d *daemon) readDrift(path, manifest string, applyFailed bool, now time.Time, list cronList) protocol.DriftReport {
 	report := protocol.DriftReport{
-		Version: driftVersion, ManifestVersion: manifest, Mode: "system",
+		Version: driftRenderer(d.executionMode), ManifestVersion: manifest, Mode: d.executionMode,
 		ObservedAt: now.UTC().Format(time.RFC3339Nano), Result: "UNKNOWN",
 	}
 	b := d.state.DriftBaseline
@@ -155,13 +189,27 @@ func (d *daemon) driftReport(path, manifest string, applyFailed bool, now time.T
 		report.Reason = "APPLY_FAILED"
 	case b == nil || b.AgentID != d.state.AgentID || b.Manifest != manifest ||
 		d.state.ManifestVersion != manifest || b.Mode != d.executionMode ||
-		b.UID != os.Geteuid() || b.Renderer != driftVersion || len(b.Key) != 32 ||
+		b.UID != os.Geteuid() || b.Renderer != report.Version || len(b.Key) != 32 ||
 		b.Expected == nil || !hmac.Equal(b.Checksum, b.checksum()):
 		report.Reason = "NO_BASELINE"
 	case b.Reason == "LIMIT" || b.Reason == "AMBIGUOUS":
 		report.Reason = b.Reason
 	default:
-		content, reason := readManagedFile(path)
+		var content []byte
+		var reason string
+		if d.executionMode == "user" {
+			if d.observationProtocol() != userDriftVersion {
+				report.Reason = "UNSAFE_SOURCE"
+				return report
+			}
+			var err error
+			content, err = list(os.Getenv("CC_USER_CRON_SOCKET"))
+			if err != nil {
+				reason = "READ_FAILED"
+			}
+		} else {
+			content, reason = readManagedFile(path)
+		}
 		if reason != "" {
 			report.Reason = reason
 			return report
@@ -172,12 +220,12 @@ func (d *daemon) driftReport(path, manifest string, applyFailed bool, now time.T
 			observed[id] = []string{}
 		}
 		unexpected := 0
-		reason = walkManagedEntries(content, func(id string, line []byte) {
+		reason = walkManagedEntries(b.Mode, content, func(id string, line []byte) {
 			if _, found := b.Expected[id]; !found {
 				unexpected++
 				return
 			}
-			observed[id] = append(observed[id], entryFingerprint(b.Key, id, line))
+			observed[id] = append(observed[id], fingerprintFor(b.Mode, b.Key, id, line))
 		})
 		if reason != "" {
 			report.Reason = reason
@@ -201,13 +249,14 @@ func validObservationID(id string) bool {
 // Scan only on a fresh request, retry at most once per ordinary poll and
 // never let a report failure block a later manifest or execution upload.
 func (d *daemon) handleDrift(path string, poll protocol.PollResponse, applyFailed bool) error {
-	if !d.driftCapable() {
+	negotiated := d.observationProtocol()
+	if negotiated == 0 {
 		return nil
 	}
 	now := time.Now()
 	p := d.state.PendingDrift
 	var challenge protocol.DriftChallenge
-	if json.Unmarshal(poll.Drift, &challenge) == nil && challenge.Version == driftVersion &&
+	if json.Unmarshal(poll.Drift, &challenge) == nil && challenge.Version == negotiated &&
 		validObservationID(challenge.ObservationID) && (p == nil || p.ObservationID != challenge.ObservationID) {
 		expires, err := time.Parse(time.RFC3339, challenge.ExpiresAt)
 		if err == nil && strings.HasSuffix(challenge.ExpiresAt, "Z") &&
@@ -229,7 +278,7 @@ func (d *daemon) handleDrift(path string, poll protocol.PollResponse, applyFaile
 		return nil
 	}
 	if p.AgentID != d.state.AgentID || !validObservationID(p.ObservationID) || !hmac.Equal(p.Checksum, p.checksum()) ||
-		p.Payload.ManifestVersion != poll.ManifestVersion || p.Payload.Version != driftVersion ||
+		p.Payload.ManifestVersion != poll.ManifestVersion || p.Payload.Version != negotiated ||
 		p.Payload.Mode != d.executionMode || !p.ExpiresAt.After(now) || p.ExpiresAt.Sub(now) > maxDriftLifetime {
 		log.Print("Discarding stale drift observation")
 		d.clearPendingDrift()

@@ -18,6 +18,7 @@ type RegisterResponse struct {
 }
 
 type PollRequest struct {
+	UpdateVersion   int    `json:"updateVersion,omitempty"`
 	ExecutionMode   string `json:"executionMode,omitempty"`
 	TimeZone        string `json:"timeZone,omitempty"`
 	ManifestVersion string `json:"manifestVersion,omitempty"`
@@ -26,6 +27,7 @@ type PollRequest struct {
 }
 
 type PollResponse struct {
+	Update          json.RawMessage `json:"update,omitempty"`
 	ManifestVersion string          `json:"manifestVersion"`
 	Changed         bool            `json:"changed"`
 	Jobs            []JobDefinition `json:"jobs"`

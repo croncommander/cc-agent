@@ -1,0 +1,27 @@
+[Unit]
+Description=CronCommander signed patch check
+ConditionPathExists=/etc/croncommander/patch-policy.json
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/bin/cc-agent scheduled-patch
+TimeoutStartSec=10min
+UMask=0077
+StateDirectory=cc-agent-updates
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/usr/local/bin
+InaccessiblePaths=-/etc/croncommander/config.yaml -/var/lib/croncommander
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=CAP_SYS_PTRACE CAP_DAC_READ_SEARCH

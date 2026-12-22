@@ -1,0 +1,12 @@
+[Unit]
+Description=Check the local CronCommander maintenance window
+
+[Timer]
+OnCalendar=*-*-* *:00/5:00
+RandomizedDelaySec=90
+AccuracySec=15s
+Persistent=no
+Unit=cc-agent-patch.service
+
+[Install]
+WantedBy=timers.target

@@ -23,7 +23,8 @@ CronCommander Agent is a lightweight Go binary that connects your servers to the
 ## Installation
 
 Download the [latest published release](https://github.com/croncommander/cc-agent/releases/latest)
-for your platform and its matching `.sha256` file. Read the
+for your platform, its matching `.sha256` file and `provenance.json`.
+[Verify the signed release](releases/2.6.0.md#verify-the-download) before running it. Read the
 [2.5.1 release notes](releases/2.5.1.md) if you manage system schedules
 on Debian. The [Linux installer](https://croncommander.com/install.sh)
 and [installation verifier](https://croncommander.com/verify-install.sh)
@@ -141,17 +142,115 @@ On a managed host, run a harmless test schedule and confirm its exit code
 and timestamp in **Activity**. Repeat after reboot. On a monitor-only host,
 check the last heartbeat and inventory instead.
 
+### Signed manual upgrades on Linux
+
+Only builds listing `--upgrade` in `cc-agent --help` support this command.
+The 2.5.1 binary and earlier builds require a manual installation.
+Do not enable unattended upgrades. Run the following in a maintenance window
+only after reviewing the target release notes and backing up the current
+binary. Use the existing [manual instructions](https://croncommander.com/docs#update-agent)
+for a custom layout, an older unsigned release or another OS.
+
+```sh
+sudo /usr/local/bin/cc-agent --upgrade
+```
+
+By default the command checks GitHub's latest stable release. Add
+`--to X.Y.Z` to select an exact higher stable version in the same major
+line. It accepts a standard active systemd installation, a root-owned 0755
+binary, and a recent root-owned GitHub CLI at `/usr/bin/gh` with
+`attestation verify` support. It requires access to GitHub release assets
+and Sigstore trust data. It does not forward account credentials. Neither
+the daemon nor jobs invoke this command.
+
+The updater downloads the native Linux binary and its provenance into a
+private directory. It verifies the release repository, tag, workflow and
+GitHub-hosted builder using [GitHub attestations](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations).
+It checks the reported version only after verification. Missing provenance
+stops installation. The replacement preserves the existing agent identity,
+queue and configuration. It does not install new service units or migrate
+configuration. The old binary is retained during the service restart.
+If the local process exits or restarts during the startup check, the updater
+attempts to restore the previous executable and restart it.
+
+Check the console heartbeat and the next job result separately. A healthy
+local service cannot prove that the gateway received an execution.
+If an interrupted update leaves `/usr/local/bin/cc-agent.previous`, check
+the version, service and logs before proceeding. A new upgrade refuses to
+overwrite that recovery copy.
+
+### Optional staged update notices
+
+A Linux build that supports the new update notice extension can log a
+release advisory during a daily UTC window. The gateway must have an active
+campaign. Keep this section out of 2.5.1 and earlier configuration files.
+They reject unknown keys. Remove it before reverting to those versions.
+
+```yaml
+update_notices:
+  channel: patch
+  start_utc: "23:30"
+  minutes: 90
+```
+
+This example accepts newer patches in the installed minor line between
+23:30 and 01:00 UTC. Use `stable` for newer stable versions in the same
+major line. Minutes range from 15 to 1,440. Omit the section to opt out.
+The gateway sends only version data on the existing authenticated poll.
+An absent, invalid or expired advisory has no effect on schedules or
+heartbeats. The agent reports an eligible version once per process, with
+at least one hour between different notices. Manual installation remains
+required. It never uses the notice to download software, change a job,
+restart the daemon or register a new machine.
+
+### Opt-in Linux patch installer under test
+
+The default is manual. The standard installer does not install a timer or
+create a policy. The 2.5.1 release has no scheduled installer. Leave the
+units in `packaging/systemd` disabled until a signed CronCommander release
+has passed its canary and rollback checks.
+
+A deployment that explicitly opts in runs a separate, restricted systemd
+oneshot. It requires a root-owned 0600 policy at
+`/etc/croncommander/patch-policy.json` with these exact fields and order.
+
+```json
+{"version":1,"allow":"patch","startUTC":"23:30","minutes":120}
+```
+
+The example permits patch versions within the same major and minor line
+between 23:30 and 01:30 UTC. Duration must be 90 to 1,440 minutes. Only
+the oneshot can use the separate root-only rollout state. Exclude
+`/var/lib/cc-agent-updates` from machine images so clones pick different
+slots. Changing a gateway setting or enabling update notices cannot opt
+a host in.
+
+During its daily slot the installer checks a public stop control without
+sending a host identifier or token. It skips missed slots. The control
+cannot override the local policy, change download locations or bypass
+signature checks. The installer checks both policies again before
+restarting. A download has at most three tries for a target, with increasing
+delays and jitter. A failed activation requires operator review.
+To suspend future checks stop the timer and remove the policy. Let any
+restart already in progress finish and verify the service and its heartbeat.
+
 ### Manual download and verification
 
-For Linux x86-64, the following commands download both files and check
-the binary in the same directory. Stop if any command fails.
+For Linux x86-64, download all three files in a private directory. Verify
+the checksum and the signed build using a current GitHub CLI. Stop if any command fails.
 
 ```bash
-release=https://github.com/croncommander/cc-agent/releases/download/v2.5.1
-binary=cc-agent-2-5-1-linux-amd64
+release=https://github.com/croncommander/cc-agent/releases/download/v2.6.0
+binary=cc-agent-2-6-0-linux-amd64
 curl -fsSLO "$release/$binary" &&
   curl -fsSLO "$release/$binary.sha256" &&
-  sha256sum -c "$binary.sha256"
+  curl -fsSLO "$release/provenance.json" &&
+  sha256sum -c "$binary.sha256" &&
+  gh attestation verify "$binary" --bundle provenance.json \
+    --repo croncommander/cc-agent --hostname github.com \
+    --signer-workflow croncommander/cc-agent/.github/workflows/release.yml \
+    --source-ref refs/tags/v2.6.0 --deny-self-hosted-runners \
+    --predicate-type https://slsa.dev/provenance/v1
 ```
 
 If you build from source with `make build`, the binaries and checksums
@@ -293,16 +392,112 @@ wrappers may still write fallback files while disconnected. Exit code,
 duration, identity, command and discovery inventory still reach the service.
 Keep secrets out of command lines. Configure server-side retention separately.
 
+### Check a schedule locally on Linux
+
+This option is available in builds that list `check-schedule` in
+`cc-agent --help`. Older versions reject unknown YAML keys. Leave it off
+until both the daemon and, where used, the dedicated publisher have been
+updated. Remove the key before rolling back to an older binary.
+
+On a systemd **managed user** installation or an existing Linux **system**
+installation, set `local_schedule_check: true` in the agent YAML and restart
+the service. The next normal publication stores a keyed digest of the
+rendered crontab in private state. Turning on the check will never rewrite a
+schedule or treat an existing file as approved. Monitor-only agents do not
+publish or compare schedules. No additional privileges are needed.
+
+The daemon checks after ordinary polling cycles, at most once per minute
+between publications. It logs changes in status to its service log without
+commands, output or keys. It checks all rendered bytes, including comments
+and environment lines. A difference needs review and need not be malicious.
+No extra gateway requests are sent. To check now from an SSH session, use
+the same identity as the agent. On the dedicated systemd installation, run
+
+```sh
+sudo -u cc-agent-user /usr/local/bin/cc-agent check-schedule
+```
+
+If the console shows one modified entry, you can also supply its job ID
+and the exact five numeric fields from the last publication. For example,
+
+```sh
+sudo -u cc-agent-user /usr/local/bin/cc-agent check-schedule \
+  --job-id 22222222-2222-4222-8222-222222222222 --expected '0 2 * * *'
+```
+
+The comparison works in memory. It shows the two schedule strings on this
+terminal only when substituting the expected schedule would reproduce the
+entire last publication byte for byte. It suppresses the comparison for an
+extra edit, an unknown job, an ambiguous entry or an unsupported schedule.
+It never prints commands or sends anything to the console. A schedule-only
+difference still exits nonzero. The numeric format supports the usual
+asterisks, lists, ranges and steps with single spaces between fields.
+The check does not validate the cron expression or explain who made a change.
+
+A matching result exits successfully. A difference, missing reference,
+unsafe file or unavailable publisher exits nonzero. Read the message to
+distinguish them. If a change was intentional, review the job in the
+[console](https://console.croncommander.com/) before publishing a new
+schedule. The checker cannot attribute a change, prove a job ran, repair
+the file, or write to other terminal sessions. It is independent of the
+optional gateway observation protocol below.
+
+#### See a local edit while you work
+
+On the standard Debian systemd installation, the optional
+[watch unit](packaging/systemd/cc-agent-schedule.path) starts a separate
+[read-only comparison](packaging/systemd/cc-agent-schedule.service) after
+a change to the dedicated user's crontab. This works independently of the
+gateway. It requires the updated binary with `check-schedule --log-change`,
+the standard publisher socket, the standard config file and a working
+local check. The standard installer leaves the watcher disabled.
+
+First confirm that the manual check above succeeds. Use the reviewed units
+that match the installed release, from its source directory. Verify
+that the crontab is at `/var/spool/cron/crontabs/cc-agent-user` and that the
+distribution supports the unit settings. Do not enable this on shared
+accounts, other spool layouts or inventory-only hosts.
+
+```sh
+sudo install -o root -g root -m 0644 packaging/systemd/cc-agent-schedule.path /etc/systemd/system/
+sudo install -o root -g root -m 0644 packaging/systemd/cc-agent-schedule.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now cc-agent-schedule.path
+sudo journalctl -fu cc-agent-schedule.service -o cat
+```
+
+The last command follows the local service log in your SSH terminal.
+Close it with Ctrl+C. A detected difference is a completed inspection.
+Missing references and failed reads report errors. The service runs as
+the dedicated user with no network connectivity outside its local socket.
+A short delay lets the publisher finish saving its reference. Checks can
+coalesce. After a burst, check the path unit status and investigate any
+rate-limit failure before restarting it. The daemon keeps its periodic
+comparison. To disable the extra watcher, run
+`sudo systemctl disable --now cc-agent-schedule.path`.
+
+These checks compare what is on disk at inspection time. They cannot catch
+every fleeting edit or stop cron from executing changed content. Review
+unexpected edits in Jobs. They never restore files, change credentials,
+send a ping, or write to another person's terminal.
+
 ### Managed cron observations
 
 Read-only [crontab drift checks](https://croncommander.com/docs#drift)
-are off by default. They require a workspace explicitly enabled at the
-gateway and a compatible Linux agent already running as root in system
-mode. Set `drift_enabled: true` in that agent's YAML and restart the service
-to advertise observation v1 on normal polls. The gateway must issue an
-unexpired request. Installing or upgrading the agent alone does not enable
-observations. Dedicated user mode, monitor-only mode, macOS and FreeBSD do
-not support these checks. Keep your existing execution mode when upgrading.
+are off by default. Keep your existing execution mode. Restart after
+opting in and wait for an unexpired challenge on an ordinary poll.
+
+- **Linux system mode** uses `drift_enabled: true` for v1. Only use this
+  on an existing compatible root installation with an approved workspace.
+- **Dedicated Linux user mode** can use `user_drift_enabled: true` in this
+  source version for v2. This requires the standard systemd publisher,
+  a matching gateway and explicit approval of the workspace for v2 as
+  well as v1. Do not add this setting to 2.5.1 or earlier. Local-only
+  checks are independent. Shared accounts, monitor-only installations,
+  macOS and FreeBSD cannot participate.
+
+Installing a binary, enabling local checks or enabling v1 never opts
+a dedicated user into remote observations.
 
 The service account must own the private state directory (0700) and state
 file (0600). Before relying on observations, verify normal manifest updates
@@ -314,7 +509,8 @@ the sandbox or switch to root just to enable drift checks.
 The agent records expected fingerprints during the next normal deployment
 of a changed manifest. Until then an upgraded agent reports `UNKNOWN`.
 It never forces a rewrite to initialize a baseline. Each requested check
-reads only `/etc/cron.d/croncommander` and sends keyed fingerprints for known
+reads only the dedicated crontab through the verified socket (v2) or
+`/etc/cron.d/croncommander` (v1). It sends keyed fingerprints for known
 managed entries and a count of unexpected wrappers. The local key stays in
 the private agent state. Unreadable, ambiguous or oversized data produces
 `UNKNOWN`. Limits are 1 MiB per file, 8 KiB per line, 1,000 definitions and
@@ -323,7 +519,7 @@ with the same observation ID during its short validity window.
 
 Observation does not check environment directives, the cron daemon or other
 files and never repairs edits. Ordinary changed manifests still replace
-the dedicated system file. Use that file exclusively for managed jobs.
+the dedicated schedule. Reserve it exclusively for managed jobs.
 
 ## Building
 
@@ -352,8 +548,8 @@ make build
 ```
 
 Produces versioned binaries and adjacent checksum files in `bin/`, e.g.
-`cc-agent-2-5-1-linux-amd64` and
-`cc-agent-2-5-1-linux-amd64.sha256`.
+`cc-agent-2-6-0-linux-amd64` and
+`cc-agent-2-6-0-linux-amd64.sha256`.
 
 For the local Docker Compose agents, build and sync the Linux amd64 artifact:
 
