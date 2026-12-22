@@ -184,10 +184,33 @@ func runningPID(ctx context.Context, installed string) (int, bool) {
 	}
 	active, err := os.Stat(fmt.Sprintf("/proc/%d/exe", pid))
 	if err != nil {
-		return 0, false
+		return pid, false
 	}
 	wanted, err := os.Stat(installed)
 	return pid, err == nil && os.SameFile(wanted, active)
+}
+
+// A Type=simple unit may return from systemctl restart after fork and
+// before exec. Wait only for that same PID to assume the expected inode.
+// Never accept a service manager respawn as a successful first start.
+func startedPID(ctx context.Context, sample func() (int, bool), interval time.Duration) (int, bool) {
+	pid, matched := sample()
+	if pid < 2 {
+		return 0, false
+	}
+	for !matched {
+		select {
+		case <-ctx.Done():
+			return 0, false
+		case <-time.After(interval):
+		}
+		next, ok := sample()
+		if next != pid || ctx.Err() != nil {
+			return 0, false
+		}
+		matched = ok
+	}
+	return pid, ctx.Err() == nil
 }
 
 func restartHealthy(installed string) bool {
@@ -196,7 +219,9 @@ func restartHealthy(installed string) bool {
 	if child(ctx, "/", systemctl, "restart", "cc-agent.service").Run() != nil {
 		return false
 	}
-	pid, ok := runningPID(ctx, installed)
+	startup, stop := context.WithTimeout(ctx, 3*time.Second)
+	pid, ok := startedPID(startup, func() (int, bool) { return runningPID(startup, installed) }, 100*time.Millisecond)
+	stop()
 	if !ok {
 		return false
 	}

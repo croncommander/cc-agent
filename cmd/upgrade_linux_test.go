@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"net/url"
@@ -10,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 type roundTripUpgrade func(*http.Request) (*http.Response, error)
@@ -167,5 +169,47 @@ func TestUpgradeRestartRollbackAndPreservedIdentity(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestStartedPIDAllowsForkExecGapOnlyForTheOriginalMainProcess(t *testing.T) {
+	type observation struct {
+		pid   int
+		match bool
+	}
+	for _, tc := range []struct {
+		name    string
+		samples []observation
+		want    int
+	}{
+		{"already started", []observation{{55, true}}, 55},
+		{"same child finishes exec", []observation{{55, false}, {55, false}, {55, true}}, 55},
+		{"respawn", []observation{{55, false}, {56, true}}, 0},
+		{"initial exit", []observation{{0, false}}, 0},
+		{"child exit", []observation{{55, false}, {0, false}}, 0},
+		{"reserved pid", []observation{{1, true}}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := 0
+			pid, ok := startedPID(context.Background(), func() (int, bool) {
+				if read >= len(tc.samples) {
+					t.Fatal("unexpected additional sample")
+				}
+				v := tc.samples[read]
+				read++
+				return v.pid, v.match
+			}, 0)
+			if ok != (tc.want != 0) || pid != tc.want || read != len(tc.samples) {
+				t.Fatal("unexpected start result", pid, ok, read)
+			}
+		})
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, ok := startedPID(ctx, func() (int, bool) { return 55, false }, time.Hour); ok {
+		t.Fatal("expired start accepted")
+	}
+	if _, ok := startedPID(ctx, func() (int, bool) { return 55, true }, 0); ok {
+		t.Fatal("expired match accepted")
 	}
 }
