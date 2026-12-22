@@ -22,7 +22,7 @@ var rootCmd = &cobra.Command{
 	Long: `CronCommander Agent is a lightweight daemon that connects cron-based systems
 to the CronCommander control plane.
 
-It operates in two modes:
+Common commands:
   daemon   - Runs as a service, polls the HTTPS gateway
   discover - Scans existing cron entries for import review
   exec     - Wraps a command, captures output, reports to daemon`,

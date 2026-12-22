@@ -141,6 +141,43 @@ On a managed host, run a harmless test schedule and confirm its exit code
 and timestamp in **Activity**. Repeat after reboot. On a monitor-only host,
 check the last heartbeat and inventory instead.
 
+### Signed manual upgrades on Linux
+
+Only builds listing `--upgrade` in `cc-agent --help` support this command.
+The published 2.5.1 binary and earlier builds require a manual installation.
+Do not enable unattended upgrades. Run the following in a maintenance window
+only after reviewing the target release notes and backing up the current
+binary. Use the existing [manual instructions](https://croncommander.com/docs#update-agent)
+for a custom layout, an older unsigned release or another OS.
+
+```sh
+sudo /usr/local/bin/cc-agent --upgrade
+```
+
+By default the command checks GitHub's latest stable release. Add
+`--to X.Y.Z` to select an exact higher stable version in the same major
+line. It accepts a standard active systemd installation, a root-owned 0755
+binary, and a recent root-owned GitHub CLI at `/usr/bin/gh` with
+`attestation verify` support. It requires access to GitHub release assets
+and Sigstore trust data. It does not forward account credentials. Neither
+the daemon nor jobs invoke this command.
+
+The updater downloads the native Linux binary and its provenance into a
+private directory. It verifies the release repository, tag, workflow and
+GitHub-hosted builder using [GitHub attestations](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations).
+It checks the reported version only after verification. Missing provenance
+stops installation. The replacement preserves the existing agent identity,
+queue and configuration. It does not install new service units or migrate
+configuration. The old binary is retained during the service restart.
+If the local process exits or restarts during the startup check, the updater
+attempts to restore the previous executable and restart it.
+
+Check the console heartbeat and the next job result separately. A healthy
+local service cannot prove that the gateway received an execution.
+If an interrupted update leaves `/usr/local/bin/cc-agent.previous`, check
+the version, service and logs before proceeding. A new upgrade refuses to
+overwrite that recovery copy.
+
 ### Manual download and verification
 
 For Linux x86-64, the following commands download both files and check
