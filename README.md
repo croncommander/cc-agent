@@ -410,6 +410,23 @@ the same identity as the agent. On the dedicated systemd installation, run
 sudo -u cc-agent-user /usr/local/bin/cc-agent check-schedule
 ```
 
+If the console shows one modified entry, you can also supply its job ID
+and the exact five numeric fields from the last publication. For example,
+
+```sh
+sudo -u cc-agent-user /usr/local/bin/cc-agent check-schedule \
+  --job-id 22222222-2222-4222-8222-222222222222 --expected '0 2 * * *'
+```
+
+The comparison works in memory. It shows the two schedule strings on this
+terminal only when substituting the expected schedule would reproduce the
+entire last publication byte for byte. It suppresses the comparison for an
+extra edit, an unknown job, an ambiguous entry or an unsupported schedule.
+It never prints commands or sends anything to the console. A schedule-only
+difference still exits nonzero. The numeric format supports the usual
+asterisks, lists, ranges and steps with single spaces between fields.
+The check does not validate the cron expression or explain who made a change.
+
 A matching result exits successfully. A difference, missing reference,
 unsafe file or unavailable publisher exits nonzero. Read the message to
 distinguish them. If a change was intentional, review the job in the

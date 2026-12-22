@@ -69,6 +69,10 @@ const (
 type cronList func(string) ([]byte, error)
 
 func (d *daemon) checkLocalSchedule(path, socket string, list cronList) string {
+	return d.inspectLocalSchedule(path, socket, list, nil)
+}
+
+func (d *daemon) inspectLocalSchedule(path, socket string, list cronList, review *scheduleReview) string {
 	mode := localMode(d, socket)
 	if !d.localCheck || mode == "" {
 		return localInactive
@@ -93,6 +97,9 @@ func (d *daemon) checkLocalSchedule(path, socket string, list cronList) string {
 		entries = content
 	}
 	if !hmac.Equal(s.Digest, s.digest(entries)) {
+		if review != nil {
+			return review.compare(s, entries)
+		}
 		return localChanged
 	}
 	return localMatch
@@ -112,10 +119,18 @@ func (d *daemon) observeLocalSchedule(now time.Time, path, socket string, list c
 
 func init() {
 	var path string
+	var pair scheduleReview
 	check := &cobra.Command{
 		Use: "check-schedule", Short: "Compare the managed crontab to this agent's last publication without changing it",
 		Args: cobra.NoArgs, SilenceUsage: true, SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			var review *scheduleReview
+			if cmd.Flags().Changed("job-id") || cmd.Flags().Changed("expected") {
+				if !pair.valid() {
+					return errors.New(badReviewArgs)
+				}
+				review = &pair
+			}
 			conf, err := os.ReadFile(path)
 			if err != nil {
 				return errors.New("cannot read agent configuration")
@@ -140,7 +155,7 @@ func init() {
 			if !trustedDriftState(state) || d.loadState() != nil {
 				return errors.New(localUnprepared)
 			}
-			result := d.checkLocalSchedule(cronFilePath, sock, listUserCron)
+			result := d.inspectLocalSchedule(cronFilePath, sock, listUserCron, review)
 			if result != localMatch {
 				return errors.New(result)
 			}
@@ -149,5 +164,7 @@ func init() {
 		},
 	}
 	check.Flags().StringVarP(&path, "config", "c", "/etc/croncommander/config.yaml", "Path to config file")
+	check.Flags().StringVar(&pair.jobID, "job-id", "", "Job to compare against --expected in memory")
+	check.Flags().StringVar(&pair.expected, "expected", "", "Last published numeric five-field schedule for --job-id")
 	rootCmd.AddCommand(check)
 }
