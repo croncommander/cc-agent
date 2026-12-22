@@ -275,6 +275,15 @@ func activateAgent(path, candidate string, restart func(string) bool) error {
 }
 
 func manualUpgrade(out io.Writer, target string) error {
+	return installRelease(out, target, nil)
+}
+
+// The independent scheduled installer rechecks both maintenance controls
+// after provenance verification and immediately before the atomic install.
+func installRelease(out io.Writer, target string, beforeActivation func() error) error {
+	if beforeActivation != nil && target == "" {
+		return errors.New("scheduled installation requires an exact target")
+	}
 	self, err := os.Executable()
 	if err != nil || self != installedAgent || os.Geteuid() != 0 || os.Getuid() != 0 ||
 		!trustedRootFile(installedAgent) || !trustedRootFile(attestCLI) || !trustedRootFile(systemctl) {
@@ -330,6 +339,11 @@ func manualUpgrade(out io.Writer, target string) error {
 	current, ok := runningPID(preflight, installedAgent)
 	if !ok || current != pid || !trustedRootFile(installedAgent) {
 		return errors.New("the running installation changed during verification")
+	}
+	if beforeActivation != nil {
+		if err = beforeActivation(); err != nil {
+			return err
+		}
 	}
 	if err = activateAgent(installedAgent, candidate, restartHealthy); err != nil {
 		return err

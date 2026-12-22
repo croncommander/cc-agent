@@ -202,6 +202,37 @@ at least one hour between different notices. Manual installation remains
 required. It never uses the notice to download software, change a job,
 restart the daemon or register a new machine.
 
+### Opt-in Linux patch installer under test
+
+The default is manual. The standard installer does not install a timer or
+create a policy. The 2.5.1 release has no scheduled installer. Leave the
+units in `packaging/systemd` disabled until a signed CronCommander release
+has passed its canary and rollback checks.
+
+A deployment that explicitly opts in runs a separate, restricted systemd
+oneshot. It requires a root-owned 0600 policy at
+`/etc/croncommander/patch-policy.json` with these exact fields and order.
+
+```json
+{"version":1,"allow":"patch","startUTC":"23:30","minutes":120}
+```
+
+The example permits patch versions within the same major and minor line
+between 23:30 and 01:30 UTC. Duration must be 90 to 1,440 minutes. Only
+the oneshot can use the separate root-only rollout state. Exclude
+`/var/lib/cc-agent-updates` from machine images so clones pick different
+slots. Changing a gateway setting or enabling update notices cannot opt
+a host in.
+
+During its daily slot the installer checks a public stop control without
+sending a host identifier or token. It skips missed slots. The control
+cannot override the local policy, change download locations or bypass
+signature checks. The installer checks both policies again before
+restarting. A download has at most three tries for a target, with increasing
+delays and jitter. A failed activation requires operator review.
+To suspend future checks stop the timer and remove the policy. Let any
+restart already in progress finish and verify the service and its heartbeat.
+
 ### Manual download and verification
 
 For Linux x86-64, the following commands download both files and check
